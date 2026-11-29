@@ -51,6 +51,7 @@ public func group(
         newRoute.jsonPolicy       = route.jsonPolicy
         newRoute.acceptedQuery    = route.acceptedQuery
         newRoute.syntheticMethods = route.syntheticMethods
+        newRoute.hosts            = route.hosts
         return newRoute
     }
 
@@ -77,6 +78,7 @@ public func group(
         newRoute.jsonPolicy       = route.jsonPolicy
         newRoute.acceptedQuery    = route.acceptedQuery
         newRoute.syntheticMethods = route.syntheticMethods
+        newRoute.hosts            = route.hosts
         return newRoute
     }
 

@@ -4,7 +4,7 @@ import Parsers
 
 public extension CORSMiddleware {
     init(
-        originPatterns: [Prebuilt.CORSOriginPattern],
+        originPatterns: [Prebuilt.HostPattern],
         schemes: Set<Prebuilt.Origin.Scheme> = [.https],
         port: Prebuilt.CORSOriginMatcher.PortRule = .any,
         allowCredentials: Bool = false,

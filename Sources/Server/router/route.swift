@@ -1,5 +1,6 @@
 import Foundation
 import HTTP
+import Parsers
 
 public struct Route: Sendable {
     public let method: HTTPMethod
@@ -17,6 +18,10 @@ public struct Route: Sendable {
     /// Extra methods that are allowed to "ride" this route
     /// (e.g. OPTIONS riding POST, HEAD riding GET).
     public var syntheticMethods: Set<HTTPMethod> = []
+
+    /// The hosts this route answers for (the `Host` header); empty answers
+    /// every host. Set by `host(_:builder:)`.
+    public var hosts: [Prebuilt.HostPattern] = []
     
     public init(
         method: HTTPMethod,
@@ -72,6 +77,15 @@ public struct Route: Sendable {
 
     public func allow(_ methods: HTTPMethod...) -> Route {
         allow(methods)
+    }
+
+    /// Whether this route answers for `request`'s host.
+    public func accepts(
+        _ request: HTTPRequest
+    ) -> Bool {
+        guard !hosts.isEmpty else { return true }
+        guard let host = request.header("Host") else { return false }
+        return hosts.contains { $0.matches(host) }
     }
 }
 

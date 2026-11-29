@@ -10,6 +10,7 @@ enum ServerSecurityFlows: TestFlowRegistry {
         serverJSONCodingFlow,
         serverKeysLocationFlow,
         serverRouterBaselineRegressionFlow,
+        serverHostRoutingFlow,
         serverProtocolCorrectnessRegressionFlow,
         serverQueryRegressionFlow,
         serverTypedRouteRegressionFlow,

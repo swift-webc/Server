@@ -5,6 +5,24 @@ public extension Router {
     func observed(
         _ request: HTTPRequest
     ) async -> RouteResult {
+        // Host-scoped routes: only those answering for this host take part,
+        // so two hosts can each have their own `/`.
+        guard routes.contains(where: { !$0.hosts.isEmpty }) else {
+            return await observedAtPath(request)
+        }
+
+        return await Router(
+            routes: routes.filter { $0.accepts(request) },
+            methods: methods,
+            json: json,
+            unmatched: unmatched
+        )
+        .observedAtPath(request)
+    }
+
+    private func observedAtPath(
+        _ request: HTTPRequest
+    ) async -> RouteResult {
         let routeAtPath = routes.first {
             $0.path == request.path
         }

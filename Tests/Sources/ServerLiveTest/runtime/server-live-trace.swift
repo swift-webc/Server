@@ -5,9 +5,20 @@ import Server
 enum ServerLiveTrace {
     static let events: ServerEventCallback = { serverEvent in
         guard case .request(let event) = serverEvent else {
-            print(
-                "[server] \(serverEvent)"
-            )
+            switch serverEvent {
+            case .capacity(let sample):
+                print(
+                    "[capacity] buffer \(sample.buffer.peak)/\(sample.buffer.maximum ?? 0) B, "
+                        + "connections \(sample.connections.peak), "
+                        + "footprint \(sample.process.footprintBytes / 1_048_576) MiB, "
+                        + "pressure \(sample.system.pressure.rawValue)"
+                )
+
+            default:
+                print(
+                    "[server] \(serverEvent)"
+                )
+            }
 
             return
         }

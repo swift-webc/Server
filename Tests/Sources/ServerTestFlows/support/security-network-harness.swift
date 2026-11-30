@@ -328,7 +328,7 @@ struct SecurityTestServer: Sendable {
         trustedProxies: HTTPTrustedProxies = .loopback,
         limits: ServerLimits = .default,
         timeouts: ServerTimeouts = .default,
-        activityCallback: HTTPActivityCallback? = nil,
+        events: ServerEventCallback? = nil,
         routes: [Route]
     ) async throws -> Self {
         let config = ServerConfig(
@@ -351,7 +351,7 @@ struct SecurityTestServer: Sendable {
         let engine = ServerEngine(
             config: config,
             router: router,
-            activityCallback: activityCallback
+            events: events
         )
 
         try await engine.start()

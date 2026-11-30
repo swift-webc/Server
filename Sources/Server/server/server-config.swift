@@ -77,6 +77,11 @@ public struct ServerConfig: Sendable {
         )
     }
 
+    /// The name events and logs report: `name`, or a marker that it was never set.
+    public var serviceName: String {
+        name ?? "<< 'config.name' ('ServerConfig') or 'APP_NAME' has not been set >>"
+    }
+
     public var requestPolicies: HTTPRequestPolicies {
         HTTPRequestPolicies(
             headers: limits.headers,

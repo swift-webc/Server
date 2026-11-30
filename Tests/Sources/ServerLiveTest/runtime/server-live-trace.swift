@@ -3,7 +3,15 @@ import HTTP
 import Server
 
 enum ServerLiveTrace {
-    static let activity: HTTPActivityCallback = { event in
+    static let events: ServerEventCallback = { serverEvent in
+        guard case .request(let event) = serverEvent else {
+            print(
+                "[server] \(serverEvent)"
+            )
+
+            return
+        }
+
         let ms = Int(
             ((event.duration ?? 0) * 1000).rounded()
         )

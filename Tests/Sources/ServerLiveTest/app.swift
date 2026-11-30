@@ -17,10 +17,10 @@ struct App {
                     config: command.config,
                     routes: try routes(),
                     logger: logger,
-                    activity:
+                    events:
                         command.noActivity
                         ? nil
-                        : activity
+                        : events
                 )
 
                 await logger?.log(

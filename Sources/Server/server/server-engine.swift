@@ -37,14 +37,14 @@ public actor ServerEngine: Sendable {
     private var stopping = false
 
     private let logger: StandardLogger?
-    private let activityCallback: HTTPActivityCallback?
+    private let events: ServerEventCallback?
     
     public init(
         config: ServerConfig,
         router: Router,
         statusRegistry: HTTPStatusRegistry = GlobalHTTPStatusRegistry,
         logger: StandardLogger? = nil,
-        activityCallback: HTTPActivityCallback? = nil
+        events: ServerEventCallback? = nil
     ) {
         self.config = config
         self.router = router
@@ -53,7 +53,7 @@ public actor ServerEngine: Sendable {
             maximumBytes: config.limits.maximumBufferedBytes
         )
         self.logger = logger ?? (try? StandardLogger(name: config.name))
-        self.activityCallback = activityCallback
+        self.events = events
     }
     
     public func start() async throws {
@@ -266,9 +266,19 @@ public actor ServerEngine: Sendable {
 
         if let maximum = config.maxConnections,
            clients.count >= maximum {
-            await logger?.log(
-                "Rejecting connection because maxConnections \(maximum) has been reached",
-                level: .debug
+            events?(
+                .connection(
+                    ServerConnectionEvent(
+                        serviceName: config.serviceName,
+                        timestamp: Date(),
+                        kind: .refusedAtCapacity(
+                            maximum: maximum
+                        ),
+                        client: Self.peerDescription(
+                            connection.endpoint
+                        )
+                    )
+                )
             )
 
             connection.cancel()
@@ -291,7 +301,8 @@ public actor ServerEngine: Sendable {
                     )
                 }
             },
-            activityCallback: activityCallback
+            events: events,
+            logger: logger
         )
 
         clients[id] = handler
@@ -451,5 +462,17 @@ public actor ServerEngine: Sendable {
                 level: .debug
             )
         }
+    }
+
+    /// The socket peer's address. Forwarding headers are unknown before a request is
+    /// read, so behind a proxy this names the proxy.
+    private static func peerDescription(
+        _ endpoint: NWEndpoint
+    ) -> String {
+        guard case .hostPort(let host, _) = endpoint else {
+            return "\(endpoint)"
+        }
+
+        return "\(host)"
     }
 }

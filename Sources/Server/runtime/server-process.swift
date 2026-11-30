@@ -18,7 +18,7 @@ public struct ServerProcess: Sendable {
         statusRegistry: HTTPStatusRegistry = GlobalHTTPStatusRegistry,
         logger: StandardLogger? = nil,
 
-        activity: HTTPActivityCallback? = nil,
+        events: ServerEventCallback? = nil,
         actions: ServerActions = .empty
     ) {
         let router = Router(
@@ -36,7 +36,7 @@ public struct ServerProcess: Sendable {
             router: router,
             statusRegistry: statusRegistry,
             logger: logger,
-            activityCallback: activity
+            events: events
         )
         self.logger = logger
         self.actions = actions
@@ -90,7 +90,7 @@ public struct ServerProcess: Sendable {
         routes: [Route],
         statusRegistry: HTTPStatusRegistry = GlobalHTTPStatusRegistry,
         logger: StandardLogger? = nil,
-        activity: HTTPActivityCallback? = nil,
+        events: ServerEventCallback? = nil,
         actions: ServerActions = .empty
     ) async {
         let process = ServerProcess(
@@ -98,7 +98,7 @@ public struct ServerProcess: Sendable {
             routes: routes,
             statusRegistry: statusRegistry,
             logger: logger,
-            activity: activity,
+            events: events,
             actions: actions
         )
 
@@ -220,7 +220,7 @@ extension ServerProcess {
             routes: [Route],
             statusRegistry: HTTPStatusRegistry = GlobalHTTPStatusRegistry,
             logger: StandardLogger? = nil,
-            activity: HTTPActivityCallback? = nil,
+            events: ServerEventCallback? = nil,
             actions: ServerActions = .empty
         ) async throws {
             let process = ServerProcess(
@@ -228,7 +228,7 @@ extension ServerProcess {
                 routes: routes,
                 statusRegistry: statusRegistry,
                 logger: logger,
-                activity: activity,
+                events: events,
                 actions: actions
             )
 

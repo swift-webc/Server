@@ -412,9 +412,13 @@ extension ServerSecurityFlows {
                 SecurityOneShot<String?>()
 
             let server = try await SecurityTestServer.start(
-                activityCallback: { event in
+                events: { event in
+                    guard case .request(let request) = event else {
+                        return
+                    }
+
                     captured.resolve(
-                        event.path
+                        request.path
                     )
                 },
                 routes: []

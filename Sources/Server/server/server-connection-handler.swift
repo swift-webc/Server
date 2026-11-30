@@ -30,7 +30,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
     /// Budget bytes held for the request being read; handed to its operation once complete.
     private var reservedBytes = 0
 
-    private let activityCallback: HTTPActivityCallback?
+    private let events: ServerEventCallback?
+    private let logger: StandardLogger?
     private let id: UUID
     private let onTermination: @Sendable (UUID) -> Void
 
@@ -42,7 +43,12 @@ final class ServerConnectionHandler: @unchecked Sendable {
     private var draining = false
     private var didTerminate = false
     private var continueSent = false
-    
+
+    /// What the current head's request line and fields said, once parsed, so a refusal
+    /// after parsing can name the method, target and resolved client.
+    private var parsedRequestLine: HTTPGrammar.RequestLine.Output?
+    private var parsedHeaders: HTTPHeaders?
+
     init(
         id: UUID,
         connection: NWConnection,
@@ -51,7 +57,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
         statusRegistry: HTTPStatusRegistry,
         bufferBudget: ServerBufferBudget,
         onTermination: @escaping @Sendable (UUID) -> Void,
-        activityCallback: HTTPActivityCallback? = nil
+        events: ServerEventCallback? = nil,
+        logger: StandardLogger? = nil
     ) {
         let queue = DispatchQueue(
             label: "server.connection.\(UUID().uuidString)"
@@ -67,7 +74,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
         self.statusRegistry = statusRegistry
         self.bufferBudget = bufferBudget
         self.onTermination = onTermination
-        self.activityCallback = activityCallback
+        self.events = events
+        self.logger = logger
         self.queue = queue
 
         connection.stateUpdateHandler = { [weak self] state in
@@ -122,9 +130,10 @@ final class ServerConnectionHandler: @unchecked Sendable {
             }
 
             if let error {
-                self.log(
-                    "Receive error: \(error)",
-                    level: .error
+                self.emitConnection(
+                    .receiveFailed(
+                        "\(error)"
+                    )
                 )
 
                 self.connection.cancel()
@@ -189,6 +198,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
             self.head = nil
             chunkedDecoder = nil
             continueSent = false
+            parsedRequestLine = nil
+            parsedHeaders = nil
 
             let reservation = reservedBytes
             reservedBytes = 0
@@ -205,15 +216,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
                 reservation: reservation
             )
         } catch {
-            log(
-                "Invalid request rejected: \(error.localizedDescription)",
-                level: .debug
-            )
-
-            rejectRequest(
-                requestErrorResponse(
-                    for: error
-                )
+            refuse(
+                error
             )
 
             return false
@@ -262,6 +266,18 @@ final class ServerConnectionHandler: @unchecked Sendable {
         )
         .parseHead(
             buffer[range]
+        )
+
+        parsedRequestLine = parsed.requestLine
+        parsedHeaders = HTTPHeaders(
+            parsed.headerFields.map {
+                (
+                    $0.name,
+                    $0.value.trimmingCharacters(
+                        in: .whitespaces
+                    )
+                )
+            }
         )
 
         let head = try HTTPRequest.Validator(
@@ -405,6 +421,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
     ) {
         head = nil
         chunkedDecoder = nil
+        parsedRequestLine = nil
+        parsedHeaders = nil
 
         releaseReservation()
 
@@ -514,7 +532,7 @@ final class ServerConnectionHandler: @unchecked Sendable {
         _ request: HTTPRequest,
         reservation: Int
     ) {
-        let callback = activityCallback
+        let callback = events
         let budget = bufferBudget
 
         enqueueRequest { [request, callback, budget, weak self] in
@@ -586,9 +604,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
                     method: request.method,
                     path: request.path.raw,
                     status: response.status,
-                    clientDescription: String(
-                        describing: self.connection.endpoint
-                    ),
+                    clientDescription: request.clientIP
+                        ?? self.peer,
                     requestId: request.header(
                         "X-Request-Id"
                     ),
@@ -604,7 +621,9 @@ final class ServerConnectionHandler: @unchecked Sendable {
                 )
 
                 callback(
-                    event
+                    .request(
+                        event
+                    )
                 )
             }
 
@@ -621,56 +640,146 @@ final class ServerConnectionHandler: @unchecked Sendable {
         }
     }
 
-    private func requestErrorResponse(
+    /// Answers a request the handler cannot route, records the refusal, and closes.
+    private func refuse(
+        _ error: Error
+    ) {
+        let (status, reason) = Self.refusal(
+            for: error
+        )
+
+        var headers: [String: String] = [:]
+
+        if reason == .bufferBudget {
+            headers["Retry-After"] = "1"
+        }
+
+        emitRefusal(
+            status: status,
+            reason: reason,
+            detail: Self.refusalDetail(
+                for: error
+            )
+        )
+
+        rejectRequest(
+            HTTPResponse(
+                status: status,
+                headers: headers,
+                body: status.reason
+            )
+        )
+    }
+
+    private func emitRefusal(
+        status: HTTPStatus,
+        reason: ServerRefusal.Reason,
+        detail: String
+    ) {
+        log(
+            "Refused \(status.code) \(reason.rawValue): \(detail)",
+            level: .debug
+        )
+
+        guard let events else {
+            return
+        }
+
+        let client = config.trustedProxies.resolveClient(
+            peer: peer,
+            headers: parsedHeaders ?? HTTPHeaders()
+        )
+
+        events(
+            .refusal(
+                ServerRefusal(
+                    serviceName: config.serviceName,
+                    timestamp: Date(),
+                    status: status,
+                    reason: reason,
+                    method: parsedRequestLine?.method,
+                    target: parsedRequestLine.map {
+                        String(
+                            $0.requestTarget.raw.prefix(
+                                256
+                            )
+                        )
+                    },
+                    client: client,
+                    detail: detail
+                )
+            )
+        )
+    }
+
+    private func emitConnection(
+        _ kind: ServerConnectionEvent.Kind
+    ) {
+        log(
+            "Connection event: \(kind)",
+            level: .debug
+        )
+
+        events?(
+            .connection(
+                ServerConnectionEvent(
+                    serviceName: config.serviceName,
+                    timestamp: Date(),
+                    kind: kind,
+                    client: config.trustedProxies.resolveClient(
+                        peer: peer,
+                        headers: parsedHeaders ?? HTTPHeaders()
+                    )
+                )
+            )
+        )
+    }
+
+    private static func refusal(
         for error: Error
-    ) -> HTTPResponse {
+    ) -> (HTTPStatus, ServerRefusal.Reason) {
         if error is ServerBufferBudgetExceeded {
-            return HTTPResponse(
-                status: .serviceUnavailable,
-                headers: [
-                    "Retry-After": "1",
-                ],
-                body: "Service Unavailable"
+            return (
+                .serviceUnavailable,
+                .bufferBudget
             )
         }
 
         if let validationError = error as? HTTPValidationError {
             switch validationError {
             case .unsupportedExpectation:
-                return HTTPResponse(
-                    status: .expectationFailed,
-                    body: "Expectation Failed"
-                )
+                return (.expectationFailed, .expectation)
 
             case .unsupportedMethod:
-                return HTTPResponse(
-                    status: .notImplemented,
-                    body: "Not Implemented"
-                )
+                return (.notImplemented, .method)
 
             case .unsupportedHTTPVersion:
-                return HTTPResponse(
-                    status: .httpVersionNotSupported,
-                    body: "HTTP Version Not Supported"
-                )
+                return (.httpVersionNotSupported, .version)
 
             case .requestTargetTooLong:
-                return HTTPResponse(
-                    status: .uriTooLong,
-                    body: "URI Too Long"
-                )
+                return (.uriTooLong, .target)
+
+            case .invalidRequestTarget,
+                 .ambiguousRequestTarget:
+                return (.badRequest, .target)
 
             case .contentLengthTooLarge,
                  .contentTooLarge:
-                return HTTPResponse(
-                    status: .contentTooLarge,
-                    body: "Content Too Large"
-                )
+                return (.contentTooLarge, .contentTooLarge)
 
-            default:
-                return .badRequest(
-                    body: "Bad Request"
-                )
+            case .invalidContentLength:
+                return (.badRequest, .framing)
+
+            case .invalidHeaderName,
+                 .invalidHeaderValue,
+                 .duplicateHeader,
+                 .forbiddenHeader,
+                 .missingContentType,
+                 .missingHost:
+                return (.badRequest, .header)
+
+            case .invalidStatusCode:
+                return (.badRequest, .other)
             }
         }
 
@@ -681,33 +790,62 @@ final class ServerConnectionHandler: @unchecked Sendable {
                  .tooManyHeaders,
                  .chunkTrailerSectionTooLarge,
                  .tooManyChunkTrailers:
-                return HTTPResponse(
-                    status: .requestHeaderFieldsTooLarge,
-                    body: "Request Header Fields Too Large"
-                )
+                return (.requestHeaderFieldsTooLarge, .headerTooLarge)
 
             case .contentLengthTooLarge,
                  .contentTooLarge:
-                return HTTPResponse(
-                    status: .contentTooLarge,
-                    body: "Content Too Large"
-                )
+                return (.contentTooLarge, .contentTooLarge)
 
             case .unsupportedTransferCoding:
-                return HTTPResponse(
-                    status: .notImplemented,
-                    body: "Not Implemented"
-                )
+                return (.notImplemented, .unsupportedCoding)
 
-            default:
-                return .badRequest(
-                    body: "Bad Request"
-                )
+            case .invalidContentLength,
+                 .conflictingContentLength,
+                 .ambiguousMessageFraming,
+                 .invalidTransferEncoding,
+                 .unexpectedContent,
+                 .invalidChunkSize,
+                 .invalidChunkTerminator,
+                 .incompleteChunkedBody:
+                return (.badRequest, .framing)
+
+            case .invalidRequestLine,
+                 .invalidStatusLine,
+                 .malformedHeaders,
+                 .incompleteRequest,
+                 .incompleteResponse:
+                return (.badRequest, .grammar)
             }
         }
 
-        return .badRequest(
-            body: "Bad Request"
+        return (
+            .badRequest,
+            .other
+        )
+    }
+
+    /// What was wrong, without header values: a rejected `Authorization` or cookie
+    /// value must not reach a log file.
+    private static func refusalDetail(
+        for error: Error
+    ) -> String {
+        let detail: String
+
+        switch error {
+        case HTTPValidationError.invalidHeaderValue(let name, _):
+            detail = "Invalid value for header \(name)"
+
+        case is ServerBufferBudgetExceeded:
+            detail = "Request content does not fit the shared buffer budget"
+
+        default:
+            detail = error.localizedDescription
+        }
+
+        return String(
+            detail.prefix(
+                300
+            )
         )
     }
 
@@ -869,9 +1007,10 @@ final class ServerConnectionHandler: @unchecked Sendable {
                 keepingCapacity: false
             )
 
-            log(
-                "Request header timeout reached",
-                level: .debug
+            emitRefusal(
+                status: .requestTimeout,
+                reason: .headerTimeout,
+                detail: "Request head not complete within \(config.timeouts.headers)"
             )
 
             enqueueResponse(
@@ -895,10 +1034,14 @@ final class ServerConnectionHandler: @unchecked Sendable {
 
             releaseReservation()
 
-            log(
-                "Request content timeout reached",
-                level: .debug
+            emitRefusal(
+                status: .requestTimeout,
+                reason: .contentTimeout,
+                detail: "Request content not complete within \(config.timeouts.content)"
             )
+
+            parsedRequestLine = nil
+            parsedHeaders = nil
 
             enqueueResponse(
                 HTTPResponse(
@@ -974,9 +1117,10 @@ final class ServerConnectionHandler: @unchecked Sendable {
 
                     if let self {
                         if let error {
-                            self.log(
-                                "Send error: \(error)",
-                                level: .error
+                            self.emitConnection(
+                                .sendFailed(
+                                    "\(error)"
+                                )
                             )
                         } else {
                             self.log(
@@ -1006,9 +1150,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
                 state.finished = true
 
                 if let self {
-                    self.log(
-                        "Send deadline reached; closing connection",
-                        level: .debug
+                    self.emitConnection(
+                        .sendDeadline
                     )
 
                     self.closing = true
@@ -1116,12 +1259,19 @@ final class ServerConnectionHandler: @unchecked Sendable {
         _ message: @autoclosure () -> String,
         level: LogLevel
     ) {
-        guard level.rawValue >= config.logLevel.rawValue else {
+        guard level.rawValue >= config.logLevel.rawValue,
+              let logger
+        else {
             return
         }
 
-        print(
-            "[\(connection.endpoint)] \(message())"
-        )
+        let line = "[\(peer)] \(message())"
+
+        Task {
+            await logger.log(
+                line,
+                level: level
+            )
+        }
     }
 }

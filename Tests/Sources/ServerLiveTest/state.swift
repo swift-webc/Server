@@ -20,7 +20,4 @@ let logger = try? StandardLogger(
     writeMode: .reset()
 )
 
-// let activity: HTTPActivityCallback? = try? ServerActivityLog.files(
-//     minimumLevel: config.logLevel
-// )
-let activity: HTTPActivityCallback? = ServerLiveTrace.activity
+let events: ServerEventCallback? = ServerLiveTrace.events

@@ -6,6 +6,7 @@ enum ServerSecurityFlows: TestFlowRegistry {
     static let flows: [TestFlow] = [
         serverAPIContractFlow,
         serverAuditWireRegressionFlow,
+        serverProtocolHardeningRegressionFlow,
         serverRequestContextFlow,
         serverJSONCodingFlow,
         serverKeysLocationFlow,

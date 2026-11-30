@@ -341,8 +341,8 @@ extension ServerSecurityFlows {
                 """.utf8
             )
 
-            let contentLength = HTTPRequest.extractContentLength(
-                from: headerData
+            let contentLength = requestFramingContentLength(
+                headerData
             )
 
             return contentLength == -1
@@ -371,8 +371,8 @@ extension ServerSecurityFlows {
                 """.utf8
             )
 
-            let contentLength = HTTPRequest.extractContentLength(
-                from: headerData
+            let contentLength = requestFramingContentLength(
+                headerData
             )
 
             return contentLength == Int.max
@@ -402,8 +402,8 @@ extension ServerSecurityFlows {
                 """.utf8
             )
 
-            let contentLength = HTTPRequest.extractContentLength(
-                from: headerData
+            let contentLength = requestFramingContentLength(
+                headerData
             )
 
             return contentLength == 5

@@ -18,6 +18,13 @@ final class RequestConnectionHandler: @unchecked Sendable {
     private var streamedBodyByteCount = 0
     private var finished = false
 
+    /// Interim (1xx) heads skipped before the final response.
+    private var interimResponseCount = 0
+
+    /// More interim heads than this for one request fail it, so a server cannot
+    /// hold the client with an endless stream of 1xx.
+    private static let maximumInterimResponses = 16
+
     init(
         connection: NWConnection,
         requestMethod: HTTPMethod,
@@ -381,6 +388,13 @@ final class RequestConnectionHandler: @unchecked Sendable {
                 "Successful CONNECT establishes a tunnel, "
                     + "which HTTPClient.send cannot represent as HTTPResponse"
             )
+
+        case .interim,
+             .switchingProtocols:
+            // Handled while parsing the head; never kept as the response framing.
+            failResponse(
+                "Interim response kept as final response framing"
+            )
         }
     }
 
@@ -428,6 +442,41 @@ final class RequestConnectionHandler: @unchecked Sendable {
                 status: head.status,
                 headers: head.headers
             )
+
+            switch bodyFraming {
+            case .interim:
+                // RFC 9110 §15.2: a client skips interim responses (100, 102, 103)
+                // and reads the final response that follows on the connection.
+                interimResponseCount += 1
+
+                guard interimResponseCount <= Self.maximumInterimResponses else {
+                    failResponse(
+                        "More than \(Self.maximumInterimResponses) interim responses"
+                    )
+
+                    return false
+                }
+
+                buffer.removeSubrange(
+                    buffer.startIndex..<headerEnd
+                )
+
+                log(
+                    "Skipped interim response \(head.status.code)"
+                )
+
+                return parseResponseHeadIfAvailable()
+
+            case .switchingProtocols:
+                failResponse(
+                    "101 Switching Protocols without a requested upgrade"
+                )
+
+                return false
+
+            default:
+                break
+            }
 
             responseHead = head
             framing = bodyFraming

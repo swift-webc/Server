@@ -302,8 +302,8 @@ extension ServerSecurityFlows {
                 ).utf8
             )
 
-            let contentLength = HTTPRequest.extractContentLength(
-                from: headerData
+            let contentLength = requestFramingContentLength(
+                headerData
             )
 
             try Expect.equal(
@@ -324,8 +324,8 @@ extension ServerSecurityFlows {
                 ).utf8
             )
 
-            let contentLength = HTTPRequest.extractContentLength(
-                from: headerData
+            let contentLength = requestFramingContentLength(
+                headerData
             )
 
             try Expect.equal(
@@ -345,8 +345,8 @@ extension ServerSecurityFlows {
                 ).utf8
             )
 
-            let contentLength = HTTPRequest.extractContentLength(
-                from: headerData
+            let contentLength = requestFramingContentLength(
+                headerData
             )
 
             try Expect.isNil(

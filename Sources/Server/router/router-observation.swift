@@ -5,6 +5,16 @@ public extension Router {
     func observed(
         _ request: HTTPRequest
     ) async -> RouteResult {
+        // `OPTIONS *` asks about the server, not a resource (RFC 9110 §9.3.7).
+        if request.target == "*" {
+            return RouteResult(
+                response: serverOptionsResponse(),
+                pattern: "*",
+                method: .options,
+                synthetic: true
+            )
+        }
+
         // Host-scoped routes: only those answering for this host take part,
         // so two hosts can each have their own `/`.
         guard routes.contains(where: { !$0.hosts.isEmpty }) else {

@@ -17,6 +17,7 @@ public actor ServerEngine: Sendable {
     private let config: ServerConfig
     private let router: Router
     private let statusRegistry: HTTPStatusRegistry
+    private let bufferBudget: ServerBufferBudget
 
     private var listener: NWListener?
     private var listenerReady = false
@@ -48,6 +49,9 @@ public actor ServerEngine: Sendable {
         self.config = config
         self.router = router
         self.statusRegistry = statusRegistry
+        self.bufferBudget = ServerBufferBudget(
+            maximumBytes: config.limits.maximumBufferedBytes
+        )
         self.logger = logger ?? (try? StandardLogger(name: config.name))
         self.activityCallback = activityCallback
     }
@@ -213,6 +217,10 @@ public actor ServerEngine: Sendable {
         clients.count
     }
 
+    @_spi(Testing) public var reservedBufferBytes: Int {
+        bufferBudget.reservedBytes
+    }
+
     @_spi(Testing) public func maximumPendingOperationCount() async -> Int {
         let active = Array(
             clients.values
@@ -275,6 +283,7 @@ public actor ServerEngine: Sendable {
             router: router,
             config: config,
             statusRegistry: statusRegistry,
+            bufferBudget: bufferBudget,
             onTermination: { [weak self] id in
                 Task {
                     await self?.removeConnection(

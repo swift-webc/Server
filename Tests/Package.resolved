@@ -115,7 +115,7 @@
       "location" : "https://github.com/swift-webc/HTTP.git",
       "state" : {
         "branch" : "master",
-        "revision" : "b07a8876d53e5bd2b8d2c26b5890a70fe8adccaa"
+        "revision" : "61c2487f2a0823eb71907198e85c992aeb280f9e"
       }
     },
     {
@@ -187,7 +187,7 @@
       "location" : "https://github.com/swift-langs/Parsers.git",
       "state" : {
         "branch" : "master",
-        "revision" : "df5c6423fddabf4f9b1e38d9915953376b389b52"
+        "revision" : "3725ca2fbc10e61852285652577cf7bee77946e7"
       }
     },
     {
@@ -223,7 +223,7 @@
       "location" : "https://github.com/swift-lco/Primitives.git",
       "state" : {
         "branch" : "master",
-        "revision" : "05431e58c105831a155d4a3759309ff1e1e30a88"
+        "revision" : "613fb9e91d2d0c631592372f38b975a99f0e0765"
       }
     },
     {
@@ -304,7 +304,7 @@
       "location" : "https://github.com/swift-lco/Surface.git",
       "state" : {
         "branch" : "master",
-        "revision" : "fc72594a9c9ce2b37fdc8757cde9cbbc43cf8690"
+        "revision" : "f55dafaad6b8ca53fd7a3ce3a8f0af6c31846a0c"
       }
     },
     {

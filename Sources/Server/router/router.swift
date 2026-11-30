@@ -403,6 +403,24 @@ public struct Router: Sendable {
         )
     }
 
+    /// `OPTIONS *`: the methods this router accepts on any path.
+    func serverOptionsResponse() -> HTTPResponse {
+        let allow = methods
+            .sorted {
+                $0.rawValue < $1.rawValue
+            }
+            .map(\.rawValue)
+            .joined(
+                separator: ", "
+            )
+
+        return HTTPResponse.noContent(
+            headers: [
+                "Allow": allow,
+            ]
+        )
+    }
+
     func fallback(
         for request: HTTPRequest
     ) -> HTTPResponse {

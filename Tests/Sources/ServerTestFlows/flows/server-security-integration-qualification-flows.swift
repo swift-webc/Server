@@ -791,8 +791,7 @@ extension ServerSecurityFlows {
                 maximumHeaderLineBytes: 256,
                 maximumHeaderCount: 20,
                 singletonHeaderNames:
-                    HTTPHeaderPolicy.request.default.singletonHeaderNames,
-                rejectTransferEncoding: true
+                    HTTPHeaderPolicy.request.default.singletonHeaderNames
             )
 
             let server = try await SecurityTestServer.start(
@@ -880,8 +879,7 @@ extension ServerSecurityFlows {
                 maximumHeaderLineBytes: 256,
                 maximumHeaderCount: 20,
                 singletonHeaderNames:
-                    HTTPHeaderPolicy.request.default.singletonHeaderNames,
-                rejectTransferEncoding: true
+                    HTTPHeaderPolicy.request.default.singletonHeaderNames
             )
 
             let server = try await SecurityTestServer.start(

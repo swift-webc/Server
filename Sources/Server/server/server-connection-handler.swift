@@ -15,10 +15,20 @@ final class ServerConnectionHandler: @unchecked Sendable {
     private let router: Router
     private let config: ServerConfig
     private let statusRegistry: HTTPStatusRegistry
+    private let bufferBudget: ServerBufferBudget
     private let queue: DispatchQueue
 
+    /// Received bytes not yet consumed: a head being read, content being read, or
+    /// pipelined requests after the current one.
     private var buffer = Data()
     private var requestTail: Task<Void, Never>?
+
+    /// The head of the request whose content is being read.
+    private var head: HTTPRequest.Head?
+    private var chunkedDecoder: HTTPChunkedBody.Decoder?
+
+    /// Budget bytes held for the request being read; handed to its operation once complete.
+    private var reservedBytes = 0
 
     private let activityCallback: HTTPActivityCallback?
     private let id: UUID
@@ -39,6 +49,7 @@ final class ServerConnectionHandler: @unchecked Sendable {
         router: Router,
         config: ServerConfig,
         statusRegistry: HTTPStatusRegistry,
+        bufferBudget: ServerBufferBudget,
         onTermination: @escaping @Sendable (UUID) -> Void,
         activityCallback: HTTPActivityCallback? = nil
     ) {
@@ -54,6 +65,7 @@ final class ServerConnectionHandler: @unchecked Sendable {
         self.router = router
         self.config = config
         self.statusRegistry = statusRegistry
+        self.bufferBudget = bufferBudget
         self.onTermination = onTermination
         self.activityCallback = activityCallback
         self.queue = queue
@@ -130,31 +142,6 @@ final class ServerConnectionHandler: @unchecked Sendable {
                     data
                 )
 
-                let marker = Data(
-                    HTTPConstants.crlfCrLf.utf8
-                )
-
-                if self.buffer.range(
-                    of: marker
-                ) == nil,
-                   self.buffer.count
-                    > self.config.requestPolicies.headers.maximumHeaderBytes {
-                    self.log(
-                        "Header section exceeded maximum before terminator",
-                        level: .debug
-                    )
-
-                    self.enqueueResponse(
-                        HTTPResponse(
-                            status: .requestHeaderFieldsTooLarge,
-                            body: "Request Header Fields Too Large"
-                        ),
-                        closeAfterSend: true
-                    )
-
-                    return
-                }
-
                 guard self.processBuffer() else {
                     return
                 }
@@ -176,172 +163,259 @@ final class ServerConnectionHandler: @unchecked Sendable {
         }
     }
 
+    /// Reads as much of the current request as the buffer holds. Returns true to keep
+    /// receiving, false once a request has been dispatched or the connection is closing.
     private func processBuffer() -> Bool {
         log(
             "processBuffer called, buffer size: \(buffer.count)",
             level: .debug
         )
 
-        let marker = Data(
-            HTTPConstants.crlfCrLf.utf8
-        )
-
-        while true {
-            guard let range = buffer.range(
-                of: marker
-            ) else {
-                log(
-                    "HTTP terminator not found",
-                    level: .debug
-                )
-
-                if !buffer.isEmpty {
-                    beginHeadersIfNeeded()
+        do {
+            if head == nil {
+                guard try readHead() else {
+                    return !closing
                 }
-
-                return true
             }
 
-            let headerEnd = range.upperBound
-
-            guard headerEnd <= config.requestPolicies.headers.maximumHeaderBytes else {
-                log(
-                    "Header section too large: \(headerEnd)",
-                    level: .debug
-                )
-
-                enqueueResponse(
-                    HTTPResponse(
-                        status: .requestHeaderFieldsTooLarge,
-                        body: "Request Header Fields Too Large"
-                    ),
-                    closeAfterSend: true
-                )
-
-                return false
+            guard let head,
+                  let bodyData = try readContent(
+                    for: head
+                  )
+            else {
+                return !closing
             }
 
-            log(
-                "Found HTTP terminator, headerEnd = \(headerEnd)",
-                level: .debug
-            )
-
-            let headerData = buffer.subdata(
-                in: 0..<headerEnd
-            )
-
-            let contentLength: Int
-
-            do {
-                contentLength = try HTTPFraming.extractContentLength(
-                    from: headerData,
-                    policy: config.requestPolicies.content
-                ) ?? 0
-            } catch HTTPParsingError.contentLengthTooLarge(
-                let value,
-                let maximumBytes
-            ) {
-                log(
-                    "Request payload too large: Content-Length \(value), maximum \(maximumBytes)",
-                    level: .debug
-                )
-
-                enqueueResponse(
-                    HTTPResponse(
-                        status: .contentTooLarge,
-                        body: "Content Too Large"
-                    ),
-                    closeAfterSend: true
-                )
-
-                return false
-            } catch {
-                log(
-                    "Invalid request Content-Length: \(error.localizedDescription)",
-                    level: .debug
-                )
-
-                enqueueResponse(
-                    HTTPResponse.badRequest(
-                        body: "Invalid request Content-Length"
-                    ),
-                    closeAfterSend: true
-                )
-
-                return false
-            }
-
-            log(
-                "Parsed Content-Length: \(contentLength)",
-                level: .debug
-            )
-
-            guard contentLength <= Int.max - headerEnd else {
-                log(
-                    "Invalid request framing: headerEnd + Content-Length would overflow",
-                    level: .debug
-                )
-
-                enqueueResponse(
-                    HTTPResponse.badRequest(
-                        body: "Invalid request framing"
-                    ),
-                    closeAfterSend: true
-                )
-
-                return false
-            }
-
-            let total =
-                headerEnd + contentLength
-
-            log(
-                "Total needed: \(total), buffer has: \(buffer.count)",
-                level: .debug
-            )
-
-            guard buffer.count >= total else {
-                log(
-                    "Buffer incomplete, waiting for more data",
-                    level: .debug
-                )
-
-                sendContinueIfExpected(
-                    headerData
-                )
-
-                beginContentIfNeeded()
-
-                return true
-            }
-
-            let requestData = buffer.subdata(
-                in: 0..<total
-            )
-
-            log(
-                "Extracted complete request (\(requestData.count) bytes)",
-                level: .debug
-            )
-
-            buffer.removeSubrange(
-                0..<total
-            )
-
+            self.head = nil
+            chunkedDecoder = nil
             continueSent = false
 
-            handleRequest(
-                requestData
+            let reservation = reservedBytes
+            reservedBytes = 0
+
+            dispatch(
+                HTTPRequest(
+                    head: head,
+                    bodyData: bodyData
+                )
+                .resolvingClient(
+                    peer: peer,
+                    trustedProxies: config.trustedProxies
+                ),
+                reservation: reservation
+            )
+        } catch {
+            log(
+                "Invalid request rejected: \(error.localizedDescription)",
+                level: .debug
             )
 
-            guard !closing else {
-                return false
-            }
-
-            finishReadPhase()
+            rejectRequest(
+                requestErrorResponse(
+                    for: error
+                )
+            )
 
             return false
         }
+
+        guard !closing else {
+            return false
+        }
+
+        finishReadPhase()
+
+        return false
+    }
+
+    /// Parses and validates the head once its blank line has arrived, then reserves
+    /// budget for declared content. Returns false while the head is incomplete or when
+    /// the request was rejected.
+    private func readHead() throws -> Bool {
+        let maximumHeaderBytes =
+            config.requestPolicies.headers.maximumHeaderBytes
+
+        guard let range = HTTPRequest.Parser.headRange(
+            in: buffer
+        ) else {
+            // One leading CRLF may precede the head; beyond that, an unterminated
+            // head over the limit is refused without waiting for more.
+            guard buffer.count <= maximumHeaderBytes + 2 else {
+                throw HTTPParsingError.headerSectionTooLarge(
+                    maximumBytes: maximumHeaderBytes
+                )
+            }
+
+            if !buffer.isEmpty {
+                beginHeadersIfNeeded()
+            }
+
+            return false
+        }
+
+        let policies = config.requestPolicies
+
+        let parsed = try HTTPRequest.Parser(
+            maximumHeaderBytes: policies.headers.maximumHeaderBytes,
+            maximumHeaderLineBytes: policies.headers.maximumHeaderLineBytes,
+            maximumHeaderCount: policies.headers.maximumHeaderCount
+        )
+        .parseHead(
+            buffer[range]
+        )
+
+        let head = try HTTPRequest.Validator(
+            policies: policies
+        )
+        .validateHead(
+            parsed
+        )
+
+        buffer.removeSubrange(
+            buffer.startIndex..<range.upperBound
+        )
+
+        switch head.framing {
+        case .none:
+            break
+
+        case .contentLength(let length):
+            try reserve(
+                upTo: length
+            )
+
+        case .chunked:
+            chunkedDecoder = HTTPChunkedBody.Decoder(
+                maximumDecodedBytes: policies.content.maximumBytes,
+                trailerPolicy: policies.headers
+            )
+        }
+
+        self.head = head
+
+        log(
+            "Request head \(head.method.rawValue) \(head.requestTarget.raw), framing \(head.framing)",
+            level: .debug
+        )
+
+        return true
+    }
+
+    /// The request's content once complete, or nil while it is still arriving.
+    private func readContent(
+        for head: HTTPRequest.Head
+    ) throws -> Data? {
+        switch head.framing {
+        case .none:
+            return Data()
+
+        case .contentLength(let length):
+            guard buffer.count >= length else {
+                awaitContent(
+                    head
+                )
+
+                return nil
+            }
+
+            let end = buffer.startIndex + length
+
+            let content = buffer.subdata(
+                in: buffer.startIndex..<end
+            )
+
+            buffer.removeSubrange(
+                buffer.startIndex..<end
+            )
+
+            return content
+
+        case .chunked:
+            guard var decoder = chunkedDecoder else {
+                throw HTTPParsingError.incompleteChunkedBody
+            }
+
+            let progress = try decoder.receive(
+                buffer
+            )
+
+            buffer = Data()
+
+            try reserve(
+                upTo: decoder.retainedByteCount
+            )
+
+            switch progress {
+            case .incomplete:
+                chunkedDecoder = decoder
+
+                awaitContent(
+                    head
+                )
+
+                return nil
+
+            case .complete(let output):
+                // Bytes after the last chunk belong to the next request.
+                buffer = output.remainder
+
+                return output.body
+            }
+        }
+    }
+
+    private func awaitContent(
+        _ head: HTTPRequest.Head
+    ) {
+        if head.expectsContinue {
+            sendContinue()
+        }
+
+        beginContentIfNeeded()
+    }
+
+    /// Grows this request's reservation to `bytes`.
+    private func reserve(
+        upTo bytes: Int
+    ) throws {
+        guard bytes > reservedBytes else {
+            return
+        }
+
+        guard bufferBudget.reserve(
+            bytes - reservedBytes
+        ) else {
+            throw ServerBufferBudgetExceeded()
+        }
+
+        reservedBytes = bytes
+    }
+
+    private func releaseReservation() {
+        bufferBudget.release(
+            reservedBytes
+        )
+
+        reservedBytes = 0
+    }
+
+    /// Answers a request that cannot be read further and closes after the answer.
+    private func rejectRequest(
+        _ response: HTTPResponse
+    ) {
+        head = nil
+        chunkedDecoder = nil
+
+        releaseReservation()
+
+        buffer.removeAll(
+            keepingCapacity: false
+        )
+
+        enqueueResponse(
+            response,
+            closeAfterSend: true
+        )
     }
 
     private func enqueueRequest(
@@ -414,16 +488,12 @@ final class ServerConnectionHandler: @unchecked Sendable {
         }
     }
 
-    /// Sends `100 Continue` once per request when the client waits for it before the body.
-    /// Only called with no response in flight, so the interim response cannot interleave.
-    private func sendContinueIfExpected(
-        _ headerData: Data
-    ) {
+    /// Sends `100 Continue` once per request when the client waits for it before the
+    /// content. Only called while no response is in flight (content is read only with
+    /// no operation pending), so the interim response cannot interleave.
+    private func sendContinue() {
         guard !continueSent,
-              !closing,
-              Self.expectsContinue(
-                headerData
-              )
+              !closing
         else {
             return
         }
@@ -438,155 +508,115 @@ final class ServerConnectionHandler: @unchecked Sendable {
         )
     }
 
-    private static func expectsContinue(
-        _ headerData: Data
-    ) -> Bool {
-        String(
-            decoding: headerData,
-            as: UTF8.self
-        )
-        .components(
-            separatedBy: HTTPConstants.crlf
-        )
-        .dropFirst()
-        .contains { line in
-            guard let colon = line.firstIndex(
-                of: ":"
-            ) else {
-                return false
+    /// Routes a complete request and sends its response in order. `reservation` budget
+    /// bytes are released once the response has been handed to the connection.
+    private func dispatch(
+        _ request: HTTPRequest,
+        reservation: Int
+    ) {
+        let callback = activityCallback
+        let budget = bufferBudget
+
+        enqueueRequest { [request, callback, budget, weak self] in
+            defer {
+                budget.release(
+                    reservation
+                )
             }
 
-            return line[..<colon].lowercased() == "expect"
-                && line[line.index(after: colon)...]
-                    .trimmingCharacters(
-                        in: .whitespaces
-                    )
-                    .lowercased() == "100-continue"
-        }
-    }
+            guard let self else {
+                return
+            }
 
-    private func handleRequest(
-        _ data: Data
-    ) {
-        do {
-            let request = try HTTPRequest(
-                parsing: data,
-                policies: config.requestPolicies
-            )
-            .resolvingClient(
-                peer: peer,
-                trustedProxies: config.trustedProxies
-            )
+            let startedAt =
+                Date()
 
-            let callback = activityCallback
+            let execution =
+                await ServerRouteExecution.observe(
+                    router: self.router,
+                    request: request,
+                    timeout: self.config.timeouts.execution
+                )
 
-            enqueueRequest { [request, callback, weak self] in
-                guard let self else {
-                    return
-                }
+            let result: RouteResult
+            let closeAfterSend: Bool
 
-                let startedAt =
-                    Date()
+            switch execution {
+            case .completed(
+                let completed
+            ):
+                result = completed
+                closeAfterSend = !request.keepAlive
 
-                let execution =
-                    await ServerRouteExecution.observe(
-                        router: self.router,
-                        request: request,
-                        timeout: self.config.timeouts.execution
-                    )
-
-                let result: RouteResult
-                let closeAfterSend: Bool
-
-                switch execution {
-                case .completed(
-                    let completed
-                ):
-                    result = completed
-                    closeAfterSend = !request.keepAlive
-
-                    if closeAfterSend {
-                        await self.prepareToClose()
-                    }
-
-                case .timedOut:
-                    self.log(
-                        "Route execution deadline reached",
-                        level: .debug
-                    )
-
-                    result = RouteResult(
-                        response: HTTPResponse(
-                            status: .serviceUnavailable,
-                            body: "Service Unavailable"
-                        ),
-                        pattern: nil,
-                        method: request.method,
-                        synthetic: false
-                    )
-
-                    closeAfterSend = true
-
+                if closeAfterSend {
                     await self.prepareToClose()
                 }
 
-                let response =
-                    result.response
+            case .timedOut:
+                self.log(
+                    "Route execution deadline reached",
+                    level: .debug
+                )
 
-                let finishedAt =
-                    Date()
-
-                if let callback {
-                    let event = HTTPActivityEvent(
-                        serviceName: self.config.name,
-                        timestamp: finishedAt,
-                        method: request.method,
-                        path: request.path.raw,
-                        status: response.status,
-                        clientDescription: String(
-                            describing: self.connection.endpoint
-                        ),
-                        requestId: request.header(
-                            "X-Request-Id"
-                        ),
-                        userAgent: request.header(
-                            "User-Agent"
-                        ),
-                        duration: finishedAt.timeIntervalSince(
-                            startedAt
-                        ),
-                        routePattern: result.pattern,
-                        responseBytes: response.bodyData.count,
-                        failure: response.failure
-                    )
-
-                    callback(
-                        event
-                    )
-                }
-
-                let draining =
-                    await self.isDraining()
-
-                await self.sendHTTPResponse(
-                    response,
-                    closeAfterSend: closeAfterSend || draining,
+                result = RouteResult(
+                    response: HTTPResponse(
+                        status: .serviceUnavailable,
+                        body: "Service Unavailable"
+                    ),
+                    pattern: nil,
                     method: request.method,
-                    version: request.version,
-                    keepAlive: request.keepAlive
+                    synthetic: false
+                )
+
+                closeAfterSend = true
+
+                await self.prepareToClose()
+            }
+
+            let response =
+                result.response
+
+            let finishedAt =
+                Date()
+
+            if let callback {
+                let event = HTTPActivityEvent(
+                    serviceName: self.config.name,
+                    timestamp: finishedAt,
+                    method: request.method,
+                    path: request.path.raw,
+                    status: response.status,
+                    clientDescription: String(
+                        describing: self.connection.endpoint
+                    ),
+                    requestId: request.header(
+                        "X-Request-Id"
+                    ),
+                    userAgent: request.header(
+                        "User-Agent"
+                    ),
+                    duration: finishedAt.timeIntervalSince(
+                        startedAt
+                    ),
+                    routePattern: result.pattern,
+                    responseBytes: response.bodyData.count,
+                    failure: response.failure
+                )
+
+                callback(
+                    event
                 )
             }
-        } catch {
-            log(
-                "Invalid request rejected: \(error.localizedDescription)",
-                level: .debug
-            )
 
-            enqueueResponse(
-                requestErrorResponse(
-                    for: error
-                ),
-                closeAfterSend: true
+            let draining =
+                await self.isDraining()
+
+            await self.sendHTTPResponse(
+                response,
+                closeAfterSend: closeAfterSend || draining,
+                method: request.method,
+                version: request.version,
+                keepAlive: request.keepAlive
             )
         }
     }
@@ -594,8 +624,24 @@ final class ServerConnectionHandler: @unchecked Sendable {
     private func requestErrorResponse(
         for error: Error
     ) -> HTTPResponse {
+        if error is ServerBufferBudgetExceeded {
+            return HTTPResponse(
+                status: .serviceUnavailable,
+                headers: [
+                    "Retry-After": "1",
+                ],
+                body: "Service Unavailable"
+            )
+        }
+
         if let validationError = error as? HTTPValidationError {
             switch validationError {
+            case .unsupportedExpectation:
+                return HTTPResponse(
+                    status: .expectationFailed,
+                    body: "Expectation Failed"
+                )
+
             case .unsupportedMethod:
                 return HTTPResponse(
                     status: .notImplemented,
@@ -645,6 +691,12 @@ final class ServerConnectionHandler: @unchecked Sendable {
                 return HTTPResponse(
                     status: .contentTooLarge,
                     body: "Content Too Large"
+                )
+
+            case .unsupportedTransferCoding:
+                return HTTPResponse(
+                    status: .notImplemented,
+                    body: "Not Implemented"
                 )
 
             default:
@@ -838,6 +890,11 @@ final class ServerConnectionHandler: @unchecked Sendable {
                 keepingCapacity: false
             )
 
+            head = nil
+            chunkedDecoder = nil
+
+            releaseReservation()
+
             log(
                 "Request content timeout reached",
                 level: .debug
@@ -861,6 +918,18 @@ final class ServerConnectionHandler: @unchecked Sendable {
         keepAlive: Bool = true
     ) async {
         var response = response
+
+        // RFC 9110 §6.6.1: an origin server with a clock sends Date.
+        if response.headers.get(
+            "Date"
+        ) == nil {
+            response.headers.set(
+                "Date",
+                HTTPDate.imfFixdate(
+                    Date()
+                )
+            )
+        }
 
         if closeAfterSend {
             response.headers.set(
@@ -1032,6 +1101,11 @@ final class ServerConnectionHandler: @unchecked Sendable {
         closing = true
 
         cancelTimeout()
+
+        head = nil
+        chunkedDecoder = nil
+
+        releaseReservation()
 
         onTermination(
             id

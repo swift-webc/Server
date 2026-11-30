@@ -18,6 +18,9 @@ public enum ServerEvent: Sendable {
     /// The system's memory pressure changed; forwarded when it happens.
     case memoryPressure(ServerMemoryPressure)
 
+    /// A call this service made to another service or an external API.
+    case outbound(ServerOutboundEvent)
+
     public var serviceName: String {
         switch self {
         case .request(let event):
@@ -34,6 +37,9 @@ public enum ServerEvent: Sendable {
 
         case .memoryPressure(let pressure):
             return pressure.serviceName
+
+        case .outbound(let call):
+            return call.serviceName
         }
     }
 
@@ -53,6 +59,9 @@ public enum ServerEvent: Sendable {
 
         case .memoryPressure(let pressure):
             return pressure.timestamp
+
+        case .outbound(let call):
+            return call.timestamp
         }
     }
 
@@ -67,7 +76,8 @@ public enum ServerEvent: Sendable {
 
         case .connection,
              .capacity,
-             .memoryPressure:
+             .memoryPressure,
+             .outbound:
             return nil
         }
     }
@@ -203,3 +213,48 @@ public enum ServerEvents {
         }
     }
 }
+
+/// A call made by this service: to a sibling service or an external API.
+public struct ServerOutboundEvent: Sendable, Hashable {
+    public let serviceName: String
+    public let timestamp: Date
+    public let method: String
+
+    /// Scheme, host, port and path; never the query.
+    public let url: String
+    public let host: String
+
+    /// The response status, when there was a response.
+    public let status: Int?
+
+    /// Why there was no response (transport, TLS, timeout).
+    public let failure: String?
+
+    public let duration: Duration
+
+    public init(
+        serviceName: String,
+        timestamp: Date,
+        method: String,
+        url: String,
+        host: String,
+        status: Int?,
+        failure: String?,
+        duration: Duration
+    ) {
+        self.serviceName = serviceName
+        self.timestamp = timestamp
+        self.method = method
+        self.url = url
+        self.host = host
+        self.status = status
+        self.failure = failure
+        self.duration = duration
+    }
+
+    /// No response, or a 5xx.
+    public var failed: Bool {
+        failure != nil || (status ?? 0) >= 500
+    }
+}
+

@@ -59,6 +59,7 @@ public enum ServerEventLog {
         refusalName: String = "server/refusals",
         connectionName: String = "server/connections",
         capacityName: String = "server/capacity",
+        outboundName: String = "server/outbound",
         capacityLogInterval: TimeInterval = 60,
         minimumLevel: LogLevel = .info,
         clients: ClientIdentity = .alias(LogAliasBank()),
@@ -93,6 +94,14 @@ public enum ServerEventLog {
             window: throttleWindow
         )
 
+        let outbound = ServerLogThrottle(
+            logger: try StandardLogger(
+                name: outboundName,
+                minimumLevel: minimumLevel
+            ),
+            window: throttleWindow
+        )
+
         let capacity = ServerCapacityLog(
             logger: try StandardLogger(
                 name: capacityName,
@@ -111,6 +120,28 @@ public enum ServerEventLog {
             case .memoryPressure(let pressure):
                 capacity.record(
                     pressure
+                )
+
+            case .outbound(let call):
+                // Failed calls only; the digest counts the rest.
+                guard call.failed else {
+                    return
+                }
+
+                let outcome = call.failure ?? "status \(call.status ?? 0)"
+                let milliseconds = Int(
+                    call.duration.components.seconds * 1_000
+                        + call.duration.components.attoseconds / 1_000_000_000_000_000
+                )
+
+                outbound.record(
+                    key: call.host,
+                    level: .warn,
+                    line: "[\(call.serviceName)] \(call.method) \(call.url) failed after \(milliseconds) ms: \(outcome)",
+                    summary: { count, window in
+                        "[\(call.serviceName)] \(count) more failed calls to \(call.host) in \(Int(window)) s"
+                    },
+                    now: call.timestamp
                 )
 
             case .request(let request):

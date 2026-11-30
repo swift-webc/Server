@@ -459,6 +459,81 @@ extension ServerSecurityFlows {
             )
         }
 
+        Step("outbound calls through HTTPClient reach the observer, without their query") {
+            let calls = OSAllocatedUnfairLock(
+                initialState: [HTTPClient.Call]()
+            )
+
+            HTTPClient.observe { call in
+                calls.withLock {
+                    $0.append(
+                        call
+                    )
+                }
+            }
+
+            defer {
+                HTTPClient.observe(
+                    nil
+                )
+            }
+
+            let peer = try await SecurityTestPeer.start(
+                payload: Data(
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".utf8
+                )
+            )
+
+            _ = try? await HTTPClient(
+                config: HTTPClientConfig(
+                    host: "127.0.0.1",
+                    port: peer.port,
+                    timeout: 1
+                )
+            )
+            .get(
+                "/upstream?token=SECRET"
+            )
+
+            peer.stop()
+
+            let closedPort = try await SecurityTestServer.reservePort()
+
+            _ = try? await HTTPClient(
+                config: HTTPClientConfig(
+                    host: "127.0.0.1",
+                    port: closedPort,
+                    timeout: 1
+                )
+            )
+            .get(
+                "/down"
+            )
+
+            let recorded = calls.withLock {
+                $0
+            }
+
+            try Expect.equal(
+                recorded.first?.status,
+                503,
+                "outbound.status"
+            )
+
+            try Expect.equal(
+                recorded.first?.url,
+                "127.0.0.1:\(peer.port)/upstream",
+                "outbound.no-query"
+            )
+
+            try Expect.true(
+                recorded.count == 2
+                    && recorded[1].status == nil
+                    && recorded[1].failure != nil,
+                "outbound.transport-failure"
+            )
+        }
+
         Step("routed requests carry the resolved client, not the socket endpoint") {
             let recorder = EventRecorder()
 

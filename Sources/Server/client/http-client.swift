@@ -1,6 +1,7 @@
 import Foundation
 import HTTP
 import Network
+import os
 
 private extension HTTPClientConfig.Transport {
     var parameters: NWParameters {
@@ -42,13 +43,56 @@ public struct HTTPClient: Sendable {
     
     // MARK: - Main Send Method
     
-    // Server/Sources/Server/Client/HTTPClient.swift
+    /// Sends one request; every call is reported to the observer installed with
+    /// `HTTPClient.observe(_:)`.
     public func send(
         method: HTTPMethod,
         path: String,
         headers: [String: String] = [:],
         body: String? = nil,
         auth: RequestAuth = .none,
+    ) async throws -> HTTPResponse {
+        let started = ContinuousClock.now
+
+        do {
+            let response = try await perform(
+                method: method,
+                path: path,
+                headers: headers,
+                body: body,
+                auth: auth
+            )
+
+            Self.report(
+                method: method,
+                path: path,
+                status: response.status.code,
+                failure: nil,
+                started: started,
+                config: config
+            )
+
+            return response
+        } catch {
+            Self.report(
+                method: method,
+                path: path,
+                status: nil,
+                failure: error.localizedDescription,
+                started: started,
+                config: config
+            )
+
+            throw error
+        }
+    }
+
+    private func perform(
+        method: HTTPMethod,
+        path: String,
+        headers: [String: String],
+        body: String?,
+        auth: RequestAuth
     ) async throws -> HTTPResponse {
         @Sendable
         func timestamp() -> String { 
@@ -439,3 +483,62 @@ public struct HTTPClient: Sendable {
         )
     }
 }
+
+extension HTTPClient {
+    /// One outbound call made through `send`. The path drops its query (it may
+    /// carry tokens).
+    public struct Call: Sendable, Hashable {
+        public let method: String
+        public let url: String
+        public let host: String
+        public let status: Int?
+        public let failure: String?
+        public let duration: Duration
+    }
+
+    /// Installs a process-wide observer for outbound calls (nil removes it).
+    public static func observe(
+        _ observer: (@Sendable (Call) -> Void)?
+    ) {
+        observerStorage.withLock {
+            $0 = observer
+        }
+    }
+
+    private static let observerStorage = OSAllocatedUnfairLock<(@Sendable (Call) -> Void)?>(
+        initialState: nil
+    )
+
+    fileprivate static func report(
+        method: HTTPMethod,
+        path: String,
+        status: Int?,
+        failure: String?,
+        started: ContinuousClock.Instant,
+        config: HTTPClientConfig
+    ) {
+        guard let observer = observerStorage.withLock({ $0 }) else {
+            return
+        }
+
+        let bare = path.split(
+            separator: "?",
+            maxSplits: 1,
+            omittingEmptySubsequences: false
+        )
+        .first
+        .map(String.init) ?? path
+
+        observer(
+            Call(
+                method: method.rawValue,
+                url: "\(config.host):\(config.port)\(bare)",
+                host: config.host,
+                status: status,
+                failure: failure,
+                duration: ContinuousClock.now - started
+            )
+        )
+    }
+}
+

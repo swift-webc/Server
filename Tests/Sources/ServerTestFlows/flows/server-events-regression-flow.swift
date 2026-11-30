@@ -46,6 +46,18 @@ private final class EventRecorder: Sendable {
         }
     }
 
+    var samples: [ServerCapacitySample] {
+        events.withLock {
+            $0.compactMap {
+                guard case .capacity(let sample) = $0 else {
+                    return nil
+                }
+
+                return sample
+            }
+        }
+    }
+
     var connections: [ServerConnectionEvent] {
         events.withLock {
             $0.compactMap {
@@ -356,6 +368,94 @@ extension ServerSecurityFlows {
                     )
                 },
                 "events.connection.refused-at-capacity"
+            )
+        }
+
+        Step("capacity samples report held buffer, open connections and memory") {
+            let recorder = EventRecorder()
+
+            let server = try await SecurityTestServer.start(
+                maxConnections: 8,
+                limits: ServerLimits(
+                    content: .custom(
+                        1.kib
+                    ),
+                    maximumBufferedBytes: 1.kib
+                ),
+                events: recorder.callback,
+                monitoring: ServerMonitoring(
+                    capacityInterval: .milliseconds(100),
+                    memoryPressure: true
+                ),
+                routes: [
+                    Route(
+                        method: .post,
+                        path: "/len"
+                    ) { request, _ in
+                        .ok(
+                            body: "bytes=\(request.bodyData.count)"
+                        )
+                    },
+                ]
+            )
+
+            let holder = SecurityTestConnection(
+                port: server.port
+            )
+
+            _ = await holder.start()
+            _ = await holder.send(
+                "POST /len HTTP/1.1\r\nHost: x\r\nContent-Length: 300\r\n\r\nab"
+            )
+
+            await recorder.wait {
+                recorder.samples.contains {
+                    $0.buffer.peak >= 300
+                }
+            }
+
+            holder.cancel()
+
+            await recorder.wait {
+                recorder.samples.last?.buffer.current == 0
+            }
+
+            await server.stop()
+
+            let samples = recorder.samples
+            let held = samples.first {
+                $0.buffer.peak >= 300
+            }
+
+            try Expect.equal(
+                held?.buffer.maximum,
+                1.kib,
+                "capacity.buffer.maximum"
+            )
+
+            try Expect.true(
+                (held?.connections.current ?? 0) >= 1
+                    && held?.connections.maximum == 8,
+                "capacity.connections"
+            )
+
+            try Expect.true(
+                (held?.process.footprintBytes ?? 0) > 0
+                    && (held?.process.lifetimePeakBytes ?? 0) >= (held?.process.footprintBytes ?? 0),
+                "capacity.process-memory"
+            )
+
+            try Expect.true(
+                (held?.system.totalBytes ?? 0) > 0
+                    && (held?.system.availableBytes ?? 0) > 0
+                    && (held?.system.availableBytes ?? 0) <= (held?.system.totalBytes ?? 0),
+                "capacity.system-memory"
+            )
+
+            try Expect.equal(
+                samples.last?.buffer.current,
+                0,
+                "capacity.buffer.released"
             )
         }
 

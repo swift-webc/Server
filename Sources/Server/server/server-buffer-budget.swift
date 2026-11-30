@@ -7,10 +7,15 @@ import os
 /// up front, chunked content as it is decoded) and releases them once the request's
 /// response has been sent or the connection ends.
 final class ServerBufferBudget: Sendable {
+    private struct State: Sendable {
+        var reserved = 0
+        var peak = 0
+    }
+
     let maximumBytes: Int
 
-    private let reserved = OSAllocatedUnfairLock(
-        initialState: 0
+    private let state = OSAllocatedUnfairLock(
+        initialState: State()
     )
 
     init(
@@ -30,12 +35,16 @@ final class ServerBufferBudget: Sendable {
             return true
         }
 
-        return reserved.withLock { current in
-            guard bytes <= maximumBytes - current else {
+        return state.withLock { state in
+            guard bytes <= maximumBytes - state.reserved else {
                 return false
             }
 
-            current += bytes
+            state.reserved += bytes
+            state.peak = max(
+                state.peak,
+                state.reserved
+            )
 
             return true
         }
@@ -48,17 +57,33 @@ final class ServerBufferBudget: Sendable {
             return
         }
 
-        reserved.withLock { current in
-            current = max(
+        state.withLock { state in
+            state.reserved = max(
                 0,
-                current - bytes
+                state.reserved - bytes
             )
         }
     }
 
     var reservedBytes: Int {
-        reserved.withLock {
-            $0
+        state.withLock {
+            $0.reserved
+        }
+    }
+
+    /// The current reservation and the highest since the previous call; starts the
+    /// next interval's peak at the current reservation.
+    func takeGauge() -> ServerGauge {
+        state.withLock { state in
+            let gauge = ServerGauge(
+                current: state.reserved,
+                peak: state.peak,
+                maximum: maximumBytes
+            )
+
+            state.peak = state.reserved
+
+            return gauge
         }
     }
 }

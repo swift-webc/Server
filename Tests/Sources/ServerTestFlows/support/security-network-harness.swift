@@ -329,6 +329,7 @@ struct SecurityTestServer: Sendable {
         limits: ServerLimits = .default,
         timeouts: ServerTimeouts = .default,
         events: ServerEventCallback? = nil,
+        monitoring: ServerMonitoring = .default,
         routes: [Route]
     ) async throws -> Self {
         let config = ServerConfig(
@@ -339,7 +340,8 @@ struct SecurityTestServer: Sendable {
             maxConnections: maxConnections,
             trustedProxies: trustedProxies,
             limits: limits,
-            timeouts: timeouts
+            timeouts: timeouts,
+            monitoring: monitoring
         )
 
         let router = Router(

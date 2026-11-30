@@ -18,6 +18,7 @@ public struct ServerConfig: Sendable {
     public let timeouts: ServerTimeouts
     public let security: ServerSecurity
     public let json: ServerJSONPolicy
+    public let monitoring: ServerMonitoring
 
     public init(
         name: String? = nil,
@@ -29,7 +30,8 @@ public struct ServerConfig: Sendable {
         limits: ServerLimits = .default,
         timeouts: ServerTimeouts = .default,
         security: ServerSecurity = .default,
-        json: ServerJSONPolicy = .default
+        json: ServerJSONPolicy = .default,
+        monitoring: ServerMonitoring = .default
     ) {
         self.name = name
         self.port = port
@@ -41,6 +43,7 @@ public struct ServerConfig: Sendable {
         self.timeouts = timeouts
         self.security = security
         self.json = json
+        self.monitoring = monitoring
     }
 
     /// Concurrent connections accepted before new ones are refused.
@@ -56,7 +59,8 @@ public struct ServerConfig: Sendable {
         limits: ServerLimits = .default,
         timeouts: ServerTimeouts = .default,
         security: ServerSecurity = .default,
-        json: ServerJSONPolicy = .default
+        json: ServerJSONPolicy = .default,
+        monitoring: ServerMonitoring = .default
     ) -> Self {
         Self(
             name: name ?? env("APP_NAME"),
@@ -73,7 +77,8 @@ public struct ServerConfig: Sendable {
             limits: limits,
             timeouts: timeouts,
             security: security,
-            json: json
+            json: json,
+            monitoring: monitoring
         )
     }
 

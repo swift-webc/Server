@@ -12,6 +12,12 @@ public enum ServerEvent: Sendable {
     case refusal(ServerRefusal)
     case connection(ServerConnectionEvent)
 
+    /// Periodic reading of buffer, connections and memory (`ServerMonitoring`).
+    case capacity(ServerCapacitySample)
+
+    /// The system's memory pressure changed; forwarded when it happens.
+    case memoryPressure(ServerMemoryPressure)
+
     public var serviceName: String {
         switch self {
         case .request(let event):
@@ -22,6 +28,12 @@ public enum ServerEvent: Sendable {
 
         case .connection(let event):
             return event.serviceName
+
+        case .capacity(let sample):
+            return sample.serviceName
+
+        case .memoryPressure(let pressure):
+            return pressure.serviceName
         }
     }
 
@@ -35,6 +47,12 @@ public enum ServerEvent: Sendable {
 
         case .connection(let event):
             return event.timestamp
+
+        case .capacity(let sample):
+            return sample.timestamp
+
+        case .memoryPressure(let pressure):
+            return pressure.timestamp
         }
     }
 
@@ -47,7 +65,9 @@ public enum ServerEvent: Sendable {
         case .refusal(let refusal):
             return refusal.status
 
-        case .connection:
+        case .connection,
+             .capacity,
+             .memoryPressure:
             return nil
         }
     }

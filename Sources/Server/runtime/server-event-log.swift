@@ -58,6 +58,8 @@ public enum ServerEventLog {
         baseName: String = "server/activity",
         refusalName: String = "server/refusals",
         connectionName: String = "server/connections",
+        capacityName: String = "server/capacity",
+        capacityLogInterval: TimeInterval = 60,
         minimumLevel: LogLevel = .info,
         clients: ClientIdentity = .alias(LogAliasBank()),
         throttleWindow: TimeInterval = 10
@@ -91,8 +93,26 @@ public enum ServerEventLog {
             window: throttleWindow
         )
 
+        let capacity = ServerCapacityLog(
+            logger: try StandardLogger(
+                name: capacityName,
+                minimumLevel: minimumLevel
+            ),
+            interval: capacityLogInterval
+        )
+
         return { event in
             switch event {
+            case .capacity(let sample):
+                capacity.record(
+                    sample
+                )
+
+            case .memoryPressure(let pressure):
+                capacity.record(
+                    pressure
+                )
+
             case .request(let request):
                 guard let logger = requests[request.status.family] else {
                     return
@@ -366,3 +386,178 @@ final class ServerLogThrottle: Sendable {
         }
     }
 }
+
+/// Writes one capacity line per interval with the interval's peaks, at `warn` when a
+/// gauge reached 90 % of its limit, connections were refused, or memory was under
+/// pressure. Pressure changes are written when they arrive.
+final class ServerCapacityLog: Sendable {
+    private struct Window: Sendable {
+        var startedAt: Date
+        var samples = 0
+        var bufferPeak = 0
+        var bufferMaximum: Int?
+        var connectionPeak = 0
+        var connectionMaximum: Int?
+        var refusedConnections = 0
+        var pendingPeak = 0
+        var footprintPeak = 0
+        var footprintLifetimePeak = 0
+        var availableLow = Int.max
+        var totalBytes = 0
+        var pressure = ServerMemoryPressureLevel.normal
+    }
+
+    private let logger: StandardLogger
+    private let interval: TimeInterval
+    private let window = OSAllocatedUnfairLock<Window?>(
+        initialState: nil
+    )
+
+    init(
+        logger: StandardLogger,
+        interval: TimeInterval
+    ) {
+        self.logger = logger
+        self.interval = max(
+            1,
+            interval
+        )
+    }
+
+    func record(
+        _ sample: ServerCapacitySample
+    ) {
+        let completed = window.withLock { current -> (Window, String)? in
+            // The first sample after start is written at once, as the baseline.
+            let isFirst = current == nil
+
+            var open = current ?? Window(
+                startedAt: sample.timestamp
+            )
+
+            open.samples += 1
+            open.bufferPeak = max(open.bufferPeak, sample.buffer.peak)
+            open.bufferMaximum = sample.buffer.maximum
+            open.connectionPeak = max(open.connectionPeak, sample.connections.peak)
+            open.connectionMaximum = sample.connections.maximum
+            open.refusedConnections += sample.refusedConnections
+            open.pendingPeak = max(open.pendingPeak, sample.pendingOperations)
+            open.footprintPeak = max(open.footprintPeak, sample.process.footprintBytes)
+            open.footprintLifetimePeak = max(open.footprintLifetimePeak, sample.process.lifetimePeakBytes)
+            open.availableLow = min(open.availableLow, sample.system.availableBytes)
+            open.totalBytes = sample.system.totalBytes
+            open.pressure = max(open.pressure, sample.system.pressure)
+
+            guard isFirst
+                    || sample.timestamp.timeIntervalSince(open.startedAt) >= interval
+            else {
+                current = open
+                return nil
+            }
+
+            current = Window(
+                startedAt: sample.timestamp
+            )
+
+            return (
+                open,
+                sample.serviceName
+            )
+        }
+
+        guard let (closed, serviceName) = completed else {
+            return
+        }
+
+        write(
+            Self.line(
+                closed,
+                serviceName: serviceName
+            ),
+            level: Self.isStrained(closed) ? .warn : .info
+        )
+    }
+
+    func record(
+        _ pressure: ServerMemoryPressure
+    ) {
+        let level: LogLevel
+
+        switch pressure.level {
+        case .normal:
+            level = .info
+
+        case .warning:
+            level = .warn
+
+        case .critical:
+            level = .error
+        }
+
+        write(
+            "[\(pressure.serviceName)] memory pressure \(pressure.level.rawValue); "
+                + "footprint \(ServerByteCount.describe(pressure.footprintBytes))",
+            level: level
+        )
+    }
+
+    private static func isStrained(
+        _ window: Window
+    ) -> Bool {
+        func high(
+            _ peak: Int,
+            _ maximum: Int?
+        ) -> Bool {
+            guard let maximum,
+                  maximum > 0
+            else {
+                return false
+            }
+
+            return Double(peak) >= Double(maximum) * 0.9
+        }
+
+        return high(window.bufferPeak, window.bufferMaximum)
+            || high(window.connectionPeak, window.connectionMaximum)
+            || window.refusedConnections > 0
+            || window.pressure != .normal
+    }
+
+    private static func line(
+        _ window: Window,
+        serviceName: String
+    ) -> String {
+        let buffer = "buffer peak \(ServerByteCount.describe(window.bufferPeak))"
+            + (window.bufferMaximum.map { " of \(ServerByteCount.describe($0))" } ?? "")
+
+        let connections = "connections peak \(window.connectionPeak)"
+            + (window.connectionMaximum.map { " of \($0)" } ?? "")
+            + (window.refusedConnections > 0 ? ", \(window.refusedConnections) refused" : "")
+
+        let available = window.availableLow == Int.max ? 0 : window.availableLow
+
+        return "[\(serviceName)] \(buffer); \(connections); "
+            + "pending peak \(window.pendingPeak); "
+            + "footprint peak \(ServerByteCount.describe(window.footprintPeak)) "
+            + "(lifetime \(ServerByteCount.describe(window.footprintLifetimePeak))); "
+            + "host available low \(ServerByteCount.describe(available)) "
+            + "of \(ServerByteCount.describe(window.totalBytes)), "
+            + "pressure \(window.pressure.rawValue) "
+            + "(\(window.samples) samples)"
+    }
+
+    private func write(
+        _ line: String,
+        level: LogLevel
+    ) {
+        let logger = logger
+
+        Task {
+            await logger.log(
+                line,
+                level: level
+            )
+        }
+    }
+}
+

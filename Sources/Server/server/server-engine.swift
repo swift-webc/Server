@@ -36,6 +36,13 @@ public actor ServerEngine: Sendable {
     private var clients: [UUID: ServerConnectionHandler] = [:]
     private var stopping = false
 
+    // Capacity monitoring (`ServerMonitoring`).
+    private var startedAt = ContinuousClock.now
+    private var connectionPeak = 0
+    private var refusedSinceSample = 0
+    private var sampler: Task<Void, Never>?
+    private var pressureSource: (any DispatchSourceMemoryPressure)?
+
     private let logger: StandardLogger?
     private let events: ServerEventCallback?
     
@@ -115,6 +122,8 @@ public actor ServerEngine: Sendable {
             }
         }
 
+        startMonitoring()
+
         listener.start(
             queue: DispatchQueue(
                 label: "server.listener"
@@ -162,6 +171,8 @@ public actor ServerEngine: Sendable {
 
         listener?.cancel()
         listener = nil
+
+        stopMonitoring()
 
         signalStartup(
             .failed(
@@ -281,6 +292,8 @@ public actor ServerEngine: Sendable {
                 )
             )
 
+            refusedSinceSample += 1
+
             connection.cancel()
             return
         }
@@ -306,6 +319,11 @@ public actor ServerEngine: Sendable {
         )
 
         clients[id] = handler
+
+        connectionPeak = max(
+            connectionPeak,
+            clients.count
+        )
     }
 
     private func removeConnection(
@@ -474,5 +492,118 @@ public actor ServerEngine: Sendable {
         }
 
         return "\(host)"
+    }
+
+    private func startMonitoring() {
+        startedAt = ContinuousClock.now
+
+        guard let events else {
+            return
+        }
+
+        if let interval = config.monitoring.capacityInterval {
+            sampler = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(
+                        for: interval
+                    )
+
+                    guard !Task.isCancelled,
+                          let self
+                    else {
+                        return
+                    }
+
+                    events(
+                        .capacity(
+                            await self.takeCapacitySample(
+                                interval: interval
+                            )
+                        )
+                    )
+                }
+            }
+        }
+
+        if config.monitoring.memoryPressure {
+            let source = DispatchSource.makeMemoryPressureSource(
+                eventMask: [
+                    .normal,
+                    .warning,
+                    .critical,
+                ],
+                queue: DispatchQueue(
+                    label: "server.memory-pressure"
+                )
+            )
+
+            let serviceName = config.serviceName
+
+            source.setEventHandler { [unowned source] in
+                let mask = source.data
+
+                let level: ServerMemoryPressureLevel = mask.contains(.critical)
+                    ? .critical
+                    : mask.contains(.warning)
+                        ? .warning
+                        : .normal
+
+                events(
+                    .memoryPressure(
+                        ServerMemoryPressure(
+                            serviceName: serviceName,
+                            timestamp: Date(),
+                            level: level,
+                            footprintBytes: ServerProcessMemory.current().footprintBytes
+                        )
+                    )
+                )
+            }
+
+            source.resume()
+
+            pressureSource = source
+        }
+    }
+
+    private func stopMonitoring() {
+        sampler?.cancel()
+        sampler = nil
+
+        pressureSource?.cancel()
+        pressureSource = nil
+    }
+
+    /// Reads the gauges and starts the next interval's peaks at their current values.
+    private func takeCapacitySample(
+        interval: Duration
+    ) async -> ServerCapacitySample {
+        let connections = ServerGauge(
+            current: clients.count,
+            peak: connectionPeak,
+            maximum: config.maxConnections
+        )
+
+        connectionPeak = clients.count
+
+        let refused = refusedSinceSample
+        refusedSinceSample = 0
+
+        let buffer = bufferBudget.takeGauge()
+
+        let pending = await maximumPendingOperationCount()
+
+        return ServerCapacitySample(
+            serviceName: config.serviceName,
+            timestamp: Date(),
+            interval: interval,
+            buffer: buffer,
+            connections: connections,
+            refusedConnections: refused,
+            pendingOperations: pending,
+            process: ServerProcessMemory.current(),
+            system: ServerSystemMemory.current(),
+            uptime: ContinuousClock.now - startedAt
+        )
     }
 }

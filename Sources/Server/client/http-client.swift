@@ -231,12 +231,80 @@ public struct HTTPClient: Sendable {
     ///
     /// HTTP framing is removed before body events are emitted. The configured
     /// timeout remains a total request deadline, matching `send`.
+    /// Streams one response; the call is reported to the observer installed with
+    /// `HTTPClient.observe(_:)` when the stream ends (status from the response
+    /// head, or the failure).
     public func stream(
         method: HTTPMethod,
         path: String,
         headers: [String: String] = [:],
         body: String? = nil,
         auth: RequestAuth = .none
+    ) throws -> AsyncThrowingStream<HTTPClientStreamEvent, Error> {
+        let started = ContinuousClock.now
+        let config = config
+
+        let upstream = try performStream(
+            method: method,
+            path: path,
+            headers: headers,
+            body: body,
+            auth: auth
+        )
+
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                var status: Int?
+
+                do {
+                    for try await event in upstream {
+                        if case .responseHead(let head) = event {
+                            status = head.status.code
+                        }
+
+                        continuation.yield(
+                            event
+                        )
+                    }
+
+                    Self.report(
+                        method: method,
+                        path: path,
+                        status: status,
+                        failure: status == nil ? "stream ended without a response" : nil,
+                        started: started,
+                        config: config
+                    )
+
+                    continuation.finish()
+                } catch {
+                    Self.report(
+                        method: method,
+                        path: path,
+                        status: status,
+                        failure: error.localizedDescription,
+                        started: started,
+                        config: config
+                    )
+
+                    continuation.finish(
+                        throwing: error
+                    )
+                }
+            }
+
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    private func performStream(
+        method: HTTPMethod,
+        path: String,
+        headers: [String: String],
+        body: String?,
+        auth: RequestAuth
     ) throws -> AsyncThrowingStream<HTTPClientStreamEvent, Error> {
         @Sendable
         func timestamp() -> String {

@@ -534,6 +534,71 @@ extension ServerSecurityFlows {
             )
         }
 
+        Step("streamed outbound calls are reported when the stream ends") {
+            let calls = OSAllocatedUnfairLock(
+                initialState: [HTTPClient.Call]()
+            )
+
+            HTTPClient.observe { call in
+                calls.withLock {
+                    $0.append(
+                        call
+                    )
+                }
+            }
+
+            defer {
+                HTTPClient.observe(
+                    nil
+                )
+            }
+
+            let peer = try await SecurityTestPeer.start(
+                payload: Data(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".utf8
+                )
+            )
+
+            let stream = try HTTPClient(
+                config: HTTPClientConfig(
+                    host: "127.0.0.1",
+                    port: peer.port,
+                    timeout: 1
+                )
+            )
+            .stream(
+                method: .get,
+                path: "/stream?token=SECRET"
+            )
+
+            var received = 0
+
+            for try await event in stream {
+                if case .body(let data) = event {
+                    received += data.count
+                }
+            }
+
+            peer.stop()
+
+            let recorded = calls.withLock {
+                $0
+            }
+
+            try Expect.equal(
+                received,
+                5,
+                "outbound.stream.body"
+            )
+
+            try Expect.true(
+                recorded.count == 1
+                    && recorded[0].status == 200
+                    && recorded[0].url.hasSuffix("/stream"),
+                "outbound.stream.reported"
+            )
+        }
+
         Step("routed requests carry the resolved client, not the socket endpoint") {
             let recorder = EventRecorder()
 

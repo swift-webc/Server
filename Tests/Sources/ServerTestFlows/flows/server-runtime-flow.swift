@@ -1,6 +1,8 @@
 import Errors
 import Foundation
 import HTTP
+import IO
+import Readers
 @_spi(Testing) import Server
 import TestFlows
 
@@ -94,6 +96,44 @@ extension ServerSecurityFlows {
                 error.errorDisposition,
                 .requires_configuration,
                 "runtime.error.disposition"
+            )
+        }
+
+        Step("each start begins a fresh service log and keeps earlier runs in logs/previous") {
+            let runtime = ServerRuntime(
+                root: temporaryRoot(),
+                service: "stat"
+            )
+
+            for run in 1...3 {
+                let logger = try runtime.logger()
+
+                await logger.log(
+                    "run \(run)",
+                    level: .info
+                )
+            }
+
+            let current = try TextFileReader(
+                try runtime.log("service")
+            )
+            .read(
+                options: .init(missingFilePolicy: .returnEmpty)
+            )
+            .text
+
+            try Expect.true(
+                current.contains("run 3") && !current.contains("run 2"),
+                "logger.fresh-each-start"
+            )
+
+            let previous = try runtime.log("service")
+                .deletingLastPathComponent()
+                .appendingPathComponent("previous", isDirectory: true)
+
+            try Expect.true(
+                FileSystem.default.exists(previous),
+                "logger.previous-kept"
             )
         }
 

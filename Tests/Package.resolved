@@ -1,5 +1,5 @@
 {
-  "originHash" : "84030eedbaf28ef56f56925814e453f97bc90a50ba1cbee9a51bb8839cfd6e27",
+  "originHash" : "181c95cda25114298e14a20c2b698ec2e14c40f33240fa9ad8e7a91cafe30e49",
   "pins" : [
     {
       "identity" : "ansi",
@@ -142,7 +142,7 @@
       "location" : "https://github.com/swift-lco/Loggers.git",
       "state" : {
         "branch" : "master",
-        "revision" : "c2076b2baab499dd42c83d9e35fd4896416bbb55"
+        "revision" : "0673fd9b080a0bb9fe1d01e2bac7d73d830fb568"
       }
     },
     {

@@ -1,7 +1,9 @@
 import Errors
 import Foundation
+import Loggers
 import Milieu
 import Path
+import Writers
 
 /// Where a service keeps what it writes while it runs, one directory per service:
 ///
@@ -60,6 +62,25 @@ public struct ServerRuntime: Sendable, Hashable {
         return try url(
             Layout.log,
             values: values
+        )
+    }
+
+    /// The service log, `logs/service.log`, started empty on every start. The
+    /// previous run's log is kept in `logs/previous/` (the last five runs), so a
+    /// crashed run's log survives the restart.
+    public func logger(
+        minimumLevel: LogLevel = .info
+    ) throws -> StandardLogger {
+        var options = WriteOptions.overwrite
+        options.backupDirectoryName = "previous"
+        options.maxBackupSets = 5
+
+        return try StandardLogger(
+            logFileURL: try log("service"),
+            minimumLevel: minimumLevel,
+            writeMode: .reset(
+                options: options
+            )
         )
     }
 

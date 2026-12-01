@@ -23,6 +23,8 @@ let package = Package(
         .package(url: "https://github.com/swift-tooling/TestFlows.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Processes.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Errors.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/IO.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Readers.git", branch: "master"),
         .package(path: ".."),
     ],
     targets: [
@@ -33,6 +35,8 @@ let package = Package(
                 "HTTP",
                 "TestFlows",
                 .product(name: "Errors", package: "Errors"),
+                .product(name: "IO", package: "IO"),
+                .product(name: "Readers", package: "Readers"),
                 .product(
                     name: "Processes",
                     package: "Processes"

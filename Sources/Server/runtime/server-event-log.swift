@@ -3,7 +3,8 @@ import HTTP
 import Loggers
 import os
 
-/// Writes `ServerEvent`s to log files:
+/// Writes `ServerEvent`s to log files, each rotated daily (and past 64 MiB) into
+/// `logs/archive/` with the newest 14 kept (`StandardLogger.Rotation.standard`):
 /// - routed requests to `<baseName>-<family>` (one file per status family), as before;
 /// - refusals to `<refusalName>` at `warn` (`error` for buffer budget);
 /// - connection events to `<connectionName>`: capacity refusals and send deadlines at
@@ -60,7 +61,8 @@ public enum ServerEventLog {
         for family in HTTPStatusFamily.allCases {
             requestLoggers[family] = try StandardLogger(
                 logFileURL: try runtime.log("activity-\(family.suffix)"),
-                minimumLevel: minimumLevel
+                minimumLevel: minimumLevel,
+                rotation: .standard
             )
         }
 
@@ -69,7 +71,8 @@ public enum ServerEventLog {
         let refusals = ServerLogThrottle(
             logger: try StandardLogger(
                 logFileURL: try runtime.log("refusals"),
-                minimumLevel: minimumLevel
+                minimumLevel: minimumLevel,
+                rotation: .standard
             ),
             window: throttleWindow
         )
@@ -77,7 +80,8 @@ public enum ServerEventLog {
         let connections = ServerLogThrottle(
             logger: try StandardLogger(
                 logFileURL: try runtime.log("connections"),
-                minimumLevel: minimumLevel
+                minimumLevel: minimumLevel,
+                rotation: .standard
             ),
             window: throttleWindow
         )
@@ -85,7 +89,8 @@ public enum ServerEventLog {
         let outbound = ServerLogThrottle(
             logger: try StandardLogger(
                 logFileURL: try runtime.log("outbound"),
-                minimumLevel: minimumLevel
+                minimumLevel: minimumLevel,
+                rotation: .standard
             ),
             window: throttleWindow
         )
@@ -93,7 +98,8 @@ public enum ServerEventLog {
         let capacity = ServerCapacityLog(
             logger: try StandardLogger(
                 logFileURL: try runtime.log("capacity"),
-                minimumLevel: minimumLevel
+                minimumLevel: minimumLevel,
+                rotation: .standard
             ),
             interval: capacityLogInterval
         )

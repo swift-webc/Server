@@ -67,7 +67,8 @@ public struct ServerRuntime: Sendable, Hashable {
 
     /// The service log, `logs/service.log`, started empty on every start. The
     /// previous run's log is kept in `logs/previous/` (the last five runs), so a
-    /// crashed run's log survives the restart.
+    /// crashed run's log survives the restart; a long run is rotated daily into
+    /// `logs/archive/` like the event logs.
     public func logger(
         minimumLevel: LogLevel = .info
     ) throws -> StandardLogger {
@@ -80,7 +81,8 @@ public struct ServerRuntime: Sendable, Hashable {
             minimumLevel: minimumLevel,
             writeMode: .reset(
                 options: options
-            )
+            ),
+            rotation: .standard
         )
     }
 

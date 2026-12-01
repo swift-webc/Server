@@ -23,7 +23,7 @@ extension ServerSecurityFlows {
             ) {
                 let response =
                     try await executeOperation(
-                        EchoServerOperation.self,
+                        EchoServerOperation(),
                         request:
                             OperationRequest(
                                 value:
@@ -43,7 +43,7 @@ extension ServerSecurityFlows {
             ) {
                 let response =
                     try await executeOperation(
-                        PipelineServerOperation.self,
+                        PipelineServerOperation(),
                         request:
                             OperationRequest(
                                 value:
@@ -84,13 +84,13 @@ private struct OperationResponse:
         String
 }
 
-private enum EchoServerOperation:
+private struct EchoServerOperation:
     ServerOperation
 {
     typealias Contract =
         OperationContract
 
-    static func execute(
+    func execute(
         _ request:
             Contract.Request
     ) async throws
@@ -117,7 +117,7 @@ private struct PipelineOperationOutput:
         String
 }
 
-private enum PipelineServerOperation:
+private struct PipelineServerOperation:
     ServerOperation
 {
     typealias Contract =
@@ -129,7 +129,7 @@ private enum PipelineServerOperation:
     typealias Output =
         PipelineOperationOutput
 
-    static func input(
+    func input(
         from request:
             Contract.Request,
         context _:
@@ -143,7 +143,7 @@ private enum PipelineServerOperation:
         )
     }
 
-    static func execute(
+    func execute(
         _ input:
             Input
     ) async throws
@@ -155,7 +155,7 @@ private enum PipelineServerOperation:
         )
     }
 
-    static func response(
+    func response(
         from output:
             Output
     ) async throws
@@ -169,7 +169,7 @@ private enum PipelineServerOperation:
 }
 
 private func executeOperation<Operation>(
-    _ type: Operation.Type,
+    _ operation: Operation,
     request:
         Operation.Contract.Request,
     context:
@@ -186,17 +186,17 @@ where
         ServerOperation
 {
     let input =
-        try await type.input(
+        try await operation.input(
             from: request,
             context: context
         )
 
     let output =
-        try await type.execute(
+        try await operation.execute(
             input
         )
 
-    return try await type.response(
+    return try await operation.response(
         from: output
     )
 }

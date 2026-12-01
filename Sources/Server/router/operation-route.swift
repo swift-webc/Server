@@ -2,15 +2,13 @@ import HTTP
 
 public func route<Operation>(
     _ endpoint: HTTPEndpoint,
-    operation _: Operation.Type,
+    operation: Operation,
     errors:
         RouteErrorMapper = .none
 ) -> Route
 where
     Operation:
-        ServerOperation,
-    Operation:
-        SendableMetatype
+        ServerOperation
 {
     Route.typed(
         endpoint,
@@ -24,7 +22,7 @@ where
 
         do {
             input =
-                try await Operation.input(
+                try await operation.input(
                     from: request,
                     context: httpRequest
                 )
@@ -40,7 +38,7 @@ where
 
         do {
             output =
-                try await Operation.execute(
+                try await operation.execute(
                     input
                 )
         } catch {
@@ -51,7 +49,7 @@ where
         }
 
         do {
-            return try await Operation.response(
+            return try await operation.response(
                 from: output
             )
         } catch {

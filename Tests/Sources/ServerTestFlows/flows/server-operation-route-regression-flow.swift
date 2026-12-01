@@ -32,7 +32,7 @@ extension ServerSecurityFlows {
                             "echo"
                         ),
                         operation:
-                            OperationRouteEcho.self
+                            OperationRouteEcho()
                     )
 
                 try Expect.equal(
@@ -113,7 +113,7 @@ extension ServerSecurityFlows {
                                     "failure"
                                 ),
                                 operation:
-                                    OperationRouteFailing.self,
+                                    OperationRouteFailing(),
                                 errors:
                                     errors
                             ),
@@ -193,7 +193,7 @@ extension ServerSecurityFlows {
                                     "pipeline"
                                 ),
                                 operation:
-                                    OperationRoutePipeline.self,
+                                    OperationRoutePipeline(),
                                 errors:
                                     errors
                             ),
@@ -280,7 +280,7 @@ extension ServerSecurityFlows {
                                     "pipeline"
                                 ),
                                 operation:
-                                    OperationRoutePipeline.self
+                                    OperationRoutePipeline()
                             ),
                         ]
                     )
@@ -331,7 +331,7 @@ extension ServerSecurityFlows {
                                     "context"
                                 ),
                                 operation:
-                                    OperationRouteContextAware.self
+                                    OperationRouteContextAware()
                             ),
                         ]
                     )
@@ -440,13 +440,13 @@ private struct OperationRouteResponse:
         String
 }
 
-private enum OperationRouteEcho:
+private struct OperationRouteEcho:
     ServerOperation
 {
     typealias Contract =
         OperationRouteContract
 
-    static func execute(
+    func execute(
         _ request:
             Contract.Request
     ) async throws
@@ -459,13 +459,13 @@ private enum OperationRouteEcho:
     }
 }
 
-private enum OperationRouteFailing:
+private struct OperationRouteFailing:
     ServerOperation
 {
     typealias Contract =
         OperationRouteContract
 
-    static func execute(
+    func execute(
         _ request:
             Contract.Request
     ) async throws
@@ -494,7 +494,7 @@ private struct OperationRouteContextInput:
         String
 }
 
-private enum OperationRouteContextAware:
+private struct OperationRouteContextAware:
     ServerOperation
 {
     typealias Contract =
@@ -503,7 +503,7 @@ private enum OperationRouteContextAware:
     typealias Input =
         OperationRouteContextInput
 
-    static func input(
+    func input(
         from request:
             Contract.Request,
         context:
@@ -522,7 +522,7 @@ private enum OperationRouteContextAware:
         )
     }
 
-    static func execute(
+    func execute(
         _ input:
             Input
     ) async throws
@@ -549,7 +549,7 @@ private struct OperationRoutePipelineOutput:
         String
 }
 
-private enum OperationRoutePipeline:
+private struct OperationRoutePipeline:
     ServerOperation
 {
     typealias Contract =
@@ -561,7 +561,7 @@ private enum OperationRoutePipeline:
     typealias Output =
         OperationRoutePipelineOutput
 
-    static func input(
+    func input(
         from request:
             Contract.Request,
         context _:
@@ -582,7 +582,7 @@ private enum OperationRoutePipeline:
         )
     }
 
-    static func execute(
+    func execute(
         _ input:
             Input
     ) async throws
@@ -601,7 +601,7 @@ private enum OperationRoutePipeline:
         )
     }
 
-    static func response(
+    func response(
         from output:
             Output
     ) async throws

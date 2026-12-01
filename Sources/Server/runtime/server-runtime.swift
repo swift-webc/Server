@@ -13,7 +13,7 @@ import Writers
 ///     <root>/<service>/startup.json
 ///     <root>/digests/<day>/<service>.json
 ///
-/// `root` is `RUNTIME_DIRECTORY`, else `~/api-runtime`. Paths are rendered from
+/// `root` is `RUNTIME_DIRECTORY`, else `~/serverdata`. Paths are rendered from
 /// `ServerRuntime.Layout`; rendering fails for a service name that is not a
 /// single path segment.
 public struct ServerRuntime: Sendable, Hashable {
@@ -28,7 +28,7 @@ public struct ServerRuntime: Sendable, Hashable {
         self.service = service
     }
 
-    /// `RUNTIME_DIRECTORY`, else `~/api-runtime`.
+    /// `RUNTIME_DIRECTORY`, else `~/serverdata`.
     public static var defaultRoot: URL {
         if let configured = try? EnvironmentExtractor.value(.symbol("RUNTIME_DIRECTORY")),
            !configured.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -39,7 +39,7 @@ public struct ServerRuntime: Sendable, Hashable {
         }
 
         return URL.homeDirectory.appendingPathComponent(
-            "api-runtime",
+            "serverdata",
             isDirectory: true
         )
     }

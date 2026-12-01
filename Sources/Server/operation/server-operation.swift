@@ -1,6 +1,14 @@
 import HTTP
 
-public protocol ServerOperation {
+/// One endpoint's work in three steps: request to input, input to output,
+/// output to response. An operation is a value, so it carries what it needs
+/// (a logger, a store, a key) from the service's state:
+///
+///     route(Lead.Submit.endpoint, operation: Lead.Submit.Operation(logger: state.logger))
+///
+/// `route(_:operation:errors:)` tags a failure with the step it came from
+/// (input, operation, output) for the error mappers and the activity log.
+public protocol ServerOperation: Sendable {
     associatedtype Contract:
         ServerContract
 
@@ -10,16 +18,16 @@ public protocol ServerOperation {
     associatedtype Output =
         Contract.Response
 
-    static func input(
+    func input(
         from request: Contract.Request,
         context: HTTPRequest
     ) async throws -> Input
 
-    static func execute(
+    func execute(
         _ input: Input
     ) async throws -> Output
 
-    static func response(
+    func response(
         from output: Output
     ) async throws -> Contract.Response
 }
@@ -28,7 +36,7 @@ public extension ServerOperation
 where
     Input == Contract.Request
 {
-    static func input(
+    func input(
         from request: Contract.Request,
         context _: HTTPRequest
     ) async throws -> Input {
@@ -40,7 +48,7 @@ public extension ServerOperation
 where
     Output == Contract.Response
 {
-    static func response(
+    func response(
         from output: Output
     ) async throws -> Contract.Response {
         output

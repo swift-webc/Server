@@ -20,7 +20,7 @@ public struct ServerConfig: Sendable {
     public let json: ServerJSONPolicy
     public let monitoring: ServerMonitoring
 
-    /// Root of the runtime directories (`RUNTIME_DIRECTORY`, else `~/api-runtime`).
+    /// Root of the runtime directories (`RUNTIME_DIRECTORY`, else `~/serverdata`).
     public let runtimeRoot: URL
 
     public init(

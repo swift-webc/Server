@@ -59,7 +59,9 @@ public actor ServerEngine: Sendable {
         self.bufferBudget = ServerBufferBudget(
             maximumBytes: config.limits.maximumBufferedBytes
         )
-        self.logger = logger ?? (try? StandardLogger(name: config.name))
+        self.logger = logger ?? (try? config.runtime.log("service")).flatMap {
+            try? StandardLogger(logFileURL: $0)
+        }
         self.events = events
     }
     

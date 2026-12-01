@@ -20,6 +20,9 @@ public struct ServerConfig: Sendable {
     public let json: ServerJSONPolicy
     public let monitoring: ServerMonitoring
 
+    /// Root of the runtime directories (`RUNTIME_DIRECTORY`, else `~/api-runtime`).
+    public let runtimeRoot: URL
+
     public init(
         name: String? = nil,
         port: UInt16 = 9090,
@@ -31,7 +34,8 @@ public struct ServerConfig: Sendable {
         timeouts: ServerTimeouts = .default,
         security: ServerSecurity = .default,
         json: ServerJSONPolicy = .default,
-        monitoring: ServerMonitoring = .default
+        monitoring: ServerMonitoring = .default,
+        runtimeRoot: URL = ServerRuntime.defaultRoot
     ) {
         self.name = name
         self.port = port
@@ -44,6 +48,15 @@ public struct ServerConfig: Sendable {
         self.security = security
         self.json = json
         self.monitoring = monitoring
+        self.runtimeRoot = runtimeRoot
+    }
+
+    /// This service's runtime directory (logs, alerts, client vault, startup record).
+    public var runtime: ServerRuntime {
+        ServerRuntime(
+            root: runtimeRoot,
+            service: serviceName
+        )
     }
 
     /// Concurrent connections accepted before new ones are refused.

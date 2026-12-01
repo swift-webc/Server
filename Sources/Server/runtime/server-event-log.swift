@@ -44,12 +44,10 @@ public enum ServerEventLog {
 
     /// Clients are omitted by default: log files never hold client addresses unless
     /// a service passes a pseudonym (`ClientPseudonyms` in Observability) or `.raw`.
+    /// Files in `runtime`'s `logs/`: `activity-<family>`, `refusals`, `connections`,
+    /// `capacity`, `outbound`.
     public static func files(
-        baseName: String = "server/activity",
-        refusalName: String = "server/refusals",
-        connectionName: String = "server/connections",
-        capacityName: String = "server/capacity",
-        outboundName: String = "server/outbound",
+        runtime: ServerRuntime,
         capacityLogInterval: TimeInterval = 60,
         minimumLevel: LogLevel = .info,
         clients: ClientIdentity = .omitted,
@@ -61,7 +59,7 @@ public enum ServerEventLog {
 
         for family in HTTPStatusFamily.allCases {
             requestLoggers[family] = try StandardLogger(
-                name: "\(baseName)-\(family.suffix)",
+                logFileURL: try runtime.log("activity-\(family.suffix)"),
                 minimumLevel: minimumLevel
             )
         }
@@ -70,7 +68,7 @@ public enum ServerEventLog {
 
         let refusals = ServerLogThrottle(
             logger: try StandardLogger(
-                name: refusalName,
+                logFileURL: try runtime.log("refusals"),
                 minimumLevel: minimumLevel
             ),
             window: throttleWindow
@@ -78,7 +76,7 @@ public enum ServerEventLog {
 
         let connections = ServerLogThrottle(
             logger: try StandardLogger(
-                name: connectionName,
+                logFileURL: try runtime.log("connections"),
                 minimumLevel: minimumLevel
             ),
             window: throttleWindow
@@ -86,7 +84,7 @@ public enum ServerEventLog {
 
         let outbound = ServerLogThrottle(
             logger: try StandardLogger(
-                name: outboundName,
+                logFileURL: try runtime.log("outbound"),
                 minimumLevel: minimumLevel
             ),
             window: throttleWindow
@@ -94,7 +92,7 @@ public enum ServerEventLog {
 
         let capacity = ServerCapacityLog(
             logger: try StandardLogger(
-                name: capacityName,
+                logFileURL: try runtime.log("capacity"),
                 minimumLevel: minimumLevel
             ),
             interval: capacityLogInterval

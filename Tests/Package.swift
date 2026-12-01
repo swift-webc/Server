@@ -22,6 +22,7 @@ let package = Package(
         .package(url: "https://github.com/swift-webc/HTTP.git", branch: "master"),
         .package(url: "https://github.com/swift-tooling/TestFlows.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Processes.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Errors.git", branch: "master"),
         .package(path: ".."),
     ],
     targets: [
@@ -31,6 +32,7 @@ let package = Package(
                 .product(name: "Server", package: "Server"),
                 "HTTP",
                 "TestFlows",
+                .product(name: "Errors", package: "Errors"),
                 .product(
                     name: "Processes",
                     package: "Processes"

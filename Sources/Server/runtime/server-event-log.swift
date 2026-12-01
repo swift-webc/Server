@@ -18,9 +18,6 @@ public enum ServerEventLog {
         /// The address as resolved. Only where logs may hold client IPs.
         case raw
 
-        /// A per-process alias (`IP-0001`), as connector and captcher log today.
-        case alias(LogAliasBank)
-
         /// A caller-supplied pseudonym, e.g. a Sensitivity vault handle that is
         /// stable across restarts and expires with the vault.
         case pseudonym(@Sendable (String) async -> String)
@@ -34,13 +31,6 @@ public enum ServerEventLog {
             case .raw:
                 return client
 
-            case .alias(let bank):
-                return await bank.alias(
-                    for: client,
-                    namespace: "ip",
-                    prefix: "IP"
-                )
-
             case .pseudonym(let pseudonym):
                 return await pseudonym(
                     client
@@ -52,8 +42,8 @@ public enum ServerEventLog {
         }
     }
 
-    /// Clients are aliased by default: log files never hold client addresses unless
-    /// a service opts into `.raw`.
+    /// Clients are omitted by default: log files never hold client addresses unless
+    /// a service passes a pseudonym (`ClientPseudonyms` in Observability) or `.raw`.
     public static func files(
         baseName: String = "server/activity",
         refusalName: String = "server/refusals",
@@ -62,7 +52,7 @@ public enum ServerEventLog {
         outboundName: String = "server/outbound",
         capacityLogInterval: TimeInterval = 60,
         minimumLevel: LogLevel = .info,
-        clients: ClientIdentity = .alias(LogAliasBank()),
+        clients: ClientIdentity = .omitted,
         throttleWindow: TimeInterval = 10
     ) throws -> ServerEventCallback {
         let clients = clients

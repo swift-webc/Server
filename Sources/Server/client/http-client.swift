@@ -129,7 +129,7 @@ public struct HTTPClient: Sendable {
         }
         
         let wire = try buildWireRequest(
-            host: config.host,
+            host: config.authority,
             method: method,
             path: path,
             headers: allHeaders,
@@ -341,7 +341,7 @@ public struct HTTPClient: Sendable {
         }
 
         let wire = try buildWireRequest(
-            host: config.host,
+            host: config.authority,
             method: method,
             path: path,
             headers: allHeaders,

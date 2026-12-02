@@ -7,6 +7,7 @@ enum ServerSecurityFlows: TestFlowRegistry {
         serverAPIContractFlow,
         serverAuditWireRegressionFlow,
         serverProtocolHardeningRegressionFlow,
+        serverClientHostHeaderFlow,
         serverEventsRegressionFlow,
         serverRuntimeFlow,
         serverRequestContextFlow,

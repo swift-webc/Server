@@ -19,6 +19,10 @@ public struct HTTPClientConfig: Sendable {
     }
 
     public let host: String
+    /// The request's `Host` when it differs from the address connected to
+    /// (a virtual host behind a proxy reached by its address); nil sends
+    /// `host`. Plaintext use: TLS SNI still follows `host`.
+    public let hostHeader: String?
     public let port: UInt16
     public let transport: Transport
     public let timeout: TimeInterval
@@ -27,6 +31,7 @@ public struct HTTPClientConfig: Sendable {
 
     public init(
         host: String = "127.0.0.1",
+        hostHeader: String? = nil,
         port: UInt16 = 9090,
         transport: Transport = .tcp(),
         timeout: TimeInterval = 5,
@@ -34,10 +39,16 @@ public struct HTTPClientConfig: Sendable {
         debug: Bool = false
     ) {
         self.host = host
+        self.hostHeader = hostHeader
         self.port = port
         self.transport = transport
         self.timeout = timeout
         self.policies = policies
         self.debug = debug
+    }
+
+    /// The `Host` a request sends: `hostHeader`, else `host`.
+    public var authority: String {
+        hostHeader ?? host
     }
 }

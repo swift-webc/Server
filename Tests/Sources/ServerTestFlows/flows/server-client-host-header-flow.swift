@@ -10,7 +10,7 @@ import TestFlows
 extension ServerSecurityFlows {
     static let serverClientHostHeaderFlow = TestFlow(
         "server.client.host-header",
-        title: "The client sends hostHeader as Host while connecting to host",
+        title: "The client sends hostHeader as Host while connecting to host, and keeps binary bodies",
         tags: [
             "server",
             "client",
@@ -37,6 +37,29 @@ extension ServerSecurityFlows {
                 .components(separatedBy: "\r\n")
                 .filter { $0.lowercased().hasPrefix("host:") }
             try Expect.equal(hostLines, ["Host: hondenmeesters.nl"], "client.host-header.one-line")
+        }
+
+        Step("a binary body arrives intact in bodyData") {
+            let bytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFF, 0xFE, 0x00, 0x80])
+            let peer = try await SecurityTestPeer.start(
+                payload: Data("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: \(bytes.count)\r\n\r\n".utf8) + bytes
+            )
+
+            let client = HTTPClient(
+                config: HTTPClientConfig(host: "127.0.0.1", port: peer.port, timeout: 2)
+            )
+
+            let response: HTTPResponse
+            do {
+                response = try await client.get("/logo.png")
+            } catch {
+                peer.stop()
+                throw error
+            }
+            peer.stop()
+
+            try Expect.equal(response.status.code, 200, "client.binary-body.status")
+            try Expect.equal(response.bodyData, bytes, "client.binary-body.bytes")
         }
     }
 }

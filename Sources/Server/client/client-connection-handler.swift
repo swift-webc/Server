@@ -534,24 +534,16 @@ final class RequestConnectionHandler: @unchecked Sendable {
             return
         }
 
-        guard let bodyText = String(
-            data: body,
-            encoding: .utf8
-        ) else {
-            failResponse(
-                "HTTP response body is not valid UTF-8"
-            )
-
-            return
-        }
-
-        let response = HTTPResponse(
+        // the bytes as received: binary bodies (images, fonts) stay intact in
+        // `bodyData`; `body` is the UTF-8 view for textual ones
+        var response = HTTPResponse(
             status: head.status,
             headers: head.headers,
-            body: bodyText,
+            body: "",
             trailers: trailers,
             failure: head.failure
         )
+        response.bodyData = body
 
         log(
             "Completed response: "

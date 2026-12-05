@@ -569,11 +569,19 @@ extension HTTPClient {
         _ observer: (@Sendable (Call) -> Void)?
     ) {
         observerStorage.withLock {
-            $0 = observer
+            $0 = observer.map(Observer.init(call:))
         }
     }
 
-    private static let observerStorage = OSAllocatedUnfairLock<(@Sendable (Call) -> Void)?>(
+    /// The observer inside a struct: a bare function value in the lock's
+    /// generic state is reabstracted on every `withLock` (inout writeback),
+    /// gaining two thunks per call until the stack runs out (2026-12-05,
+    /// watcher SIGBUS every ~2,000 calls).
+    private struct Observer: Sendable {
+        let call: @Sendable (Call) -> Void
+    }
+
+    private static let observerStorage = OSAllocatedUnfairLock<Observer?>(
         initialState: nil
     )
 
@@ -585,7 +593,7 @@ extension HTTPClient {
         started: ContinuousClock.Instant,
         config: HTTPClientConfig
     ) {
-        guard let observer = observerStorage.withLock({ $0 }) else {
+        guard let observer = observerStorage.withLock({ $0 })?.call else {
             return
         }
 

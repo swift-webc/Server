@@ -21,6 +21,7 @@ enum ServerSecurityFlows: TestFlowRegistry {
         serverOperationRegressionFlow,
         serverOperationRouteRegressionFlow,
         serverRouteErrorMappingRegressionFlow,
+        serverIdempotencyFlow,
 
         httpRequestParserRegressionFlow,
         httpResponseParserRegressionFlow,

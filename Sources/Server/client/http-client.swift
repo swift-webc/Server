@@ -208,7 +208,15 @@ public struct HTTPClient: Sendable {
 
         log("Starting connection on queue")
         conn.start(queue: DispatchQueue(label: "http-client-\(UUID().uuidString)"))
-        
+
+        // Every way out cancels the connection: a failed state, an error thrown by the
+        // handler, the caller's task being cancelled (Task.sleep throws), or success
+        // (already cancelled; a second cancel does nothing). Without it a failed or
+        // abandoned connection kept itself, its handler and its buffer alive.
+        defer {
+            conn.cancel()
+        }
+
         // Async timeout with polling
         log("Waiting for response (timeout: \(config.timeout)s)")
         let deadline = Date().addingTimeInterval(config.timeout)

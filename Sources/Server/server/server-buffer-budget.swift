@@ -1,46 +1,68 @@
 import Foundation
 import os
 
-/// Request content held in memory across all connections of one server.
+/// Request content held in memory across all connections of one server, in total and
+/// per client (`ServerClientKey`).
 ///
-/// A connection reserves bytes before buffering them (the declared `Content-Length`
-/// up front, chunked content as it is decoded) and releases them once the request's
-/// response has been sent or the connection ends.
+/// A connection reserves bytes as they arrive (content-length bytes as received,
+/// chunked content as it is decoded), never for what a head only declares, and
+/// releases them once the request's route has finished, or the connection ends.
+/// A client may hold at most `maximumBytesPerClient`, scaled down under load
+/// (`ServerAdmission`), so one client cannot take the whole budget.
 final class ServerBufferBudget: Sendable {
     private struct State: Sendable {
         var reserved = 0
         var peak = 0
+        var perClient: [String: Int] = [:]
     }
 
     let maximumBytes: Int
+    let maximumBytesPerClient: Int
 
     private let state = OSAllocatedUnfairLock(
         initialState: State()
     )
 
     init(
-        maximumBytes: Int
+        maximumBytes: Int,
+        maximumBytesPerClient: Int? = nil
     ) {
         self.maximumBytes = max(
             0,
             maximumBytes
         )
+        self.maximumBytesPerClient = max(
+            0,
+            maximumBytesPerClient ?? maximumBytes
+        )
     }
 
-    /// Reserves `bytes` if they fit; false leaves the budget unchanged.
+    /// Reserves `bytes` for `client` if they fit both the total and the client's share
+    /// (`maximumBytesPerClient × share`); false leaves the budget unchanged.
     func reserve(
-        _ bytes: Int
+        _ bytes: Int,
+        client: String,
+        share: Double = 1
     ) -> Bool {
         guard bytes > 0 else {
             return true
         }
 
+        let clientLimit = Int(
+            Double(maximumBytesPerClient) * min(1, max(0, share))
+        )
+
         return state.withLock { state in
-            guard bytes <= maximumBytes - state.reserved else {
+            let held = state.perClient[client] ?? 0
+
+            guard bytes <= maximumBytes - state.reserved,
+                  bytes <= clientLimit - held
+            else {
                 return false
             }
 
             state.reserved += bytes
+            state.perClient[client] = held + bytes
             state.peak = max(
                 state.peak,
                 state.reserved
@@ -51,7 +73,8 @@ final class ServerBufferBudget: Sendable {
     }
 
     func release(
-        _ bytes: Int
+        _ bytes: Int,
+        client: String
     ) {
         guard bytes > 0 else {
             return
@@ -62,12 +85,30 @@ final class ServerBufferBudget: Sendable {
                 0,
                 state.reserved - bytes
             )
+
+            let remaining = (state.perClient[client] ?? 0) - bytes
+
+            if remaining > 0 {
+                state.perClient[client] = remaining
+            } else {
+                state.perClient.removeValue(
+                    forKey: client
+                )
+            }
         }
     }
 
     var reservedBytes: Int {
         state.withLock {
             $0.reserved
+        }
+    }
+
+    func reservedBytes(
+        client: String
+    ) -> Int {
+        state.withLock {
+            $0.perClient[client] ?? 0
         }
     }
 

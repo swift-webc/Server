@@ -21,6 +21,9 @@ public enum ServerEvent: Sendable {
     /// A call this service made to another service or an external API.
     case outbound(ServerOutboundEvent)
 
+    /// Admission control changed the load level (`ServerAdmission`).
+    case load(ServerLoadChange)
+
     public var serviceName: String {
         switch self {
         case .request(let event):
@@ -40,6 +43,9 @@ public enum ServerEvent: Sendable {
 
         case .outbound(let call):
             return call.serviceName
+
+        case .load(let change):
+            return change.serviceName
         }
     }
 
@@ -62,6 +68,9 @@ public enum ServerEvent: Sendable {
 
         case .outbound(let call):
             return call.timestamp
+
+        case .load(let change):
+            return change.timestamp
         }
     }
 
@@ -77,7 +86,8 @@ public enum ServerEvent: Sendable {
         case .connection,
              .capacity,
              .memoryPressure,
-             .outbound:
+             .outbound,
+             .load:
             return nil
         }
     }
@@ -106,8 +116,13 @@ public struct ServerRefusal: Sendable, Equatable {
         case contentTooLarge
         case unsupportedCoding
 
-        /// The server's shared request buffer was full (`ServerLimits.maximumBufferedBytes`).
+        /// The server's shared request buffer was full (`ServerLimits.maximumBufferedBytes`),
+        /// or this client already held its share (`maximumBufferedBytesPerClient`).
         case bufferBudget
+
+        /// The server is shedding load: `critical` level, or too many routes still
+        /// running past their deadline (`ServerAdmission`).
+        case overloaded
 
         case headerTimeout
         case contentTimeout
@@ -157,6 +172,13 @@ public struct ServerConnectionEvent: Sendable, Equatable {
     public enum Kind: Sendable, Equatable {
         /// Refused because `maxConnections` connections were open.
         case refusedAtCapacity(maximum: Int)
+
+        /// Refused because this peer already held `maximum` connections
+        /// (`ServerLimits.maximumConnectionsPerClient`, scaled down under pressure).
+        case refusedPerClient(maximum: Int)
+
+        /// Refused because the server is shedding load at this level.
+        case refusedUnderLoad(ServerLoadLevel)
 
         /// The client did not take the response within `timeouts.send`.
         case sendDeadline

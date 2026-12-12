@@ -182,6 +182,9 @@ final class RequestConnectionHandler: @unchecked Sendable {
                     )
                 )
 
+                // A failed connection must be cancelled to release it and break the
+                // connection -> handler cycle; markDone alone leaked both.
+                self.connection.cancel()
                 self.markDone()
 
                 return
@@ -301,6 +304,10 @@ final class RequestConnectionHandler: @unchecked Sendable {
 
                 return
             }
+
+            // Own the decoder while it mutates (see the server's readContent): a stored
+            // copy sharing its storage made every append copy the body so far.
+            chunkedDecoder = nil
 
             let incoming = buffer
 
@@ -641,6 +648,7 @@ final class RequestConnectionHandler: @unchecked Sendable {
                         )
                     )
 
+                    self.connection.cancel()
                     self.markDone()
 
                     return

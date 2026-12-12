@@ -136,6 +136,11 @@ public enum ServerEventLog {
                     pressure
                 )
 
+            case .load(let change):
+                capacity.record(
+                    change
+                )
+
             case .outbound(let call):
                 // Failed calls only; the digest counts the rest.
                 guard call.failed else {
@@ -242,6 +247,20 @@ public enum ServerEventLog {
                             "refused-at-capacity",
                             .warn,
                             "connection refused: \(maximum) connections open"
+                        )
+
+                    case .refusedPerClient(let maximum):
+                        return (
+                            "refused-per-client",
+                            .warn,
+                            "connection refused: this client holds \(maximum) connections"
+                        )
+
+                    case .refusedUnderLoad(let level):
+                        return (
+                            "refused-under-load",
+                            .warn,
+                            "connection refused: shedding load (\(level.rawValue))"
                         )
 
                     case .sendDeadline:
@@ -737,6 +756,32 @@ final class ServerCapacityLog: Sendable {
         write(
             "[\(pressure.serviceName)] memory pressure \(pressure.level.rawValue); "
                 + "footprint \(ServerByteCount.describe(pressure.footprintBytes))",
+            level: level
+        )
+    }
+
+    func record(
+        _ change: ServerLoadChange
+    ) {
+        let level: LogLevel
+
+        switch change.to {
+        case .normal:
+            level = .info
+
+        case .pressure:
+            level = .warn
+
+        case .critical:
+            level = .error
+        }
+
+        let reasons = change.reasons.isEmpty
+            ? ""
+            : ": " + change.reasons.joined(separator: ", ")
+
+        write(
+            "[\(change.serviceName)] load \(change.from.rawValue) -> \(change.to.rawValue)\(reasons)",
             level: level
         )
     }

@@ -2,6 +2,7 @@ import Foundation
 import Network
 import HTTP
 import Loggers
+import os
 
 final class ServerConnectionHandler: @unchecked Sendable {
     private enum ReadPhase: Sendable, Equatable {
@@ -16,6 +17,7 @@ final class ServerConnectionHandler: @unchecked Sendable {
     private let config: ServerConfig
     private let statusRegistry: HTTPStatusRegistry
     private let bufferBudget: ServerBufferBudget
+    private let admission: ServerAdmissionControl
     private let queue: DispatchQueue
 
     /// Received bytes not yet consumed: a head being read, content being read, or
@@ -29,6 +31,16 @@ final class ServerConnectionHandler: @unchecked Sendable {
 
     /// Budget bytes held for the request being read; handed to its operation once complete.
     private var reservedBytes = 0
+
+    /// The client the request being read is accounted to (`ServerClientKey` of the
+    /// address resolved from validated headers through trusted proxies).
+    private var budgetClient: String
+
+    /// When the connection became idle (no request being read or answered), for
+    /// eviction under load; nil while busy. Read by the engine from its own context.
+    private let idleState = OSAllocatedUnfairLock<ContinuousClock.Instant?>(
+        initialState: nil
+    )
 
     private let events: ServerEventCallback?
     private let logger: StandardLogger?
@@ -44,9 +56,13 @@ final class ServerConnectionHandler: @unchecked Sendable {
     private var didTerminate = false
     private var continueSent = false
 
-    /// What the current head's request line and fields said, once parsed, so a refusal
-    /// after parsing can name the method, target and resolved client.
+    /// What the current head's request line said, once parsed, so a refusal after
+    /// parsing can name the method and target.
     private var parsedRequestLine: HTTPGrammar.RequestLine.Output?
+
+    /// The current head's fields once they passed validation: only these may name the
+    /// client through forwarding headers. A refusal before that names the socket peer,
+    /// so a header value that was refused for its bytes never reaches an event.
     private var parsedHeaders: HTTPHeaders?
 
     init(
@@ -56,6 +72,7 @@ final class ServerConnectionHandler: @unchecked Sendable {
         config: ServerConfig,
         statusRegistry: HTTPStatusRegistry,
         bufferBudget: ServerBufferBudget,
+        admission: ServerAdmissionControl,
         onTermination: @escaping @Sendable (UUID) -> Void,
         events: ServerEventCallback? = nil,
         logger: StandardLogger? = nil
@@ -73,6 +90,12 @@ final class ServerConnectionHandler: @unchecked Sendable {
         self.config = config
         self.statusRegistry = statusRegistry
         self.bufferBudget = bufferBudget
+        self.admission = admission
+        self.budgetClient = ServerClientKey.of(
+            Self.peerAddress(
+                connection.endpoint
+            )
+        )
         self.onTermination = onTermination
         self.events = events
         self.logger = logger
@@ -101,6 +124,19 @@ final class ServerConnectionHandler: @unchecked Sendable {
         )
 
         startReceiveLoop()
+    }
+
+    /// When the connection became idle, or nil while it reads or answers a request.
+    var idleSince: ContinuousClock.Instant? {
+        idleState.withLock {
+            $0
+        }
+    }
+
+    private func markBusy() {
+        idleState.withLock {
+            $0 = nil
+        }
     }
 
     func pendingOperationCount() async -> Int {
@@ -201,7 +237,10 @@ final class ServerConnectionHandler: @unchecked Sendable {
             parsedRequestLine = nil
             parsedHeaders = nil
 
-            let reservation = reservedBytes
+            let reservation = Reservation(
+                bytes: reservedBytes,
+                client: budgetClient
+            )
             reservedBytes = 0
 
             dispatch(
@@ -269,7 +308,15 @@ final class ServerConnectionHandler: @unchecked Sendable {
         )
 
         parsedRequestLine = parsed.requestLine
-        parsedHeaders = HTTPHeaders(
+
+        let head = try HTTPRequest.Validator(
+            policies: policies
+        )
+        .validateHead(
+            parsed
+        )
+
+        let headers = HTTPHeaders(
             parsed.headerFields.map {
                 (
                     $0.name,
@@ -280,25 +327,29 @@ final class ServerConnectionHandler: @unchecked Sendable {
             }
         )
 
-        let head = try HTTPRequest.Validator(
-            policies: policies
+        parsedHeaders = headers
+
+        budgetClient = ServerClientKey.of(
+            config.trustedProxies.resolveClient(
+                peer: peer,
+                headers: headers
+            )
         )
-        .validateHead(
-            parsed
-        )
+
+        if let overloaded = admission.refusal() {
+            throw overloaded
+        }
 
         buffer.removeSubrange(
             buffer.startIndex..<range.upperBound
         )
 
         switch head.framing {
-        case .none:
+        case .none,
+             .contentLength:
+            // Content-length bytes are reserved as they arrive (`readContent`),
+            // never for what the head only declares.
             break
-
-        case .contentLength(let length):
-            try reserve(
-                upTo: length
-            )
 
         case .chunked:
             chunkedDecoder = HTTPChunkedBody.Decoder(
@@ -326,6 +377,13 @@ final class ServerConnectionHandler: @unchecked Sendable {
             return Data()
 
         case .contentLength(let length):
+            try reserve(
+                upTo: min(
+                    buffer.count,
+                    length
+                )
+            )
+
             guard buffer.count >= length else {
                 awaitContent(
                     head
@@ -350,6 +408,10 @@ final class ServerConnectionHandler: @unchecked Sendable {
             guard var decoder = chunkedDecoder else {
                 throw HTTPParsingError.incompleteChunkedBody
             }
+
+            // Own the decoder while it mutates: with the stored copy still holding its
+            // storage, every append copied the whole body received so far.
+            chunkedDecoder = nil
 
             let progress = try decoder.receive(
                 buffer
@@ -390,7 +452,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
         beginContentIfNeeded()
     }
 
-    /// Grows this request's reservation to `bytes`.
+    /// Grows this request's reservation to `bytes`, within the total budget and the
+    /// client's share of it at the current load level.
     private func reserve(
         upTo bytes: Int
     ) throws {
@@ -399,7 +462,9 @@ final class ServerConnectionHandler: @unchecked Sendable {
         }
 
         guard bufferBudget.reserve(
-            bytes - reservedBytes
+            bytes - reservedBytes,
+            client: budgetClient,
+            share: admission.share
         ) else {
             throw ServerBufferBudgetExceeded()
         }
@@ -409,7 +474,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
 
     private func releaseReservation() {
         bufferBudget.release(
-            reservedBytes
+            reservedBytes,
+            client: budgetClient
         )
 
         reservedBytes = 0
@@ -440,6 +506,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
         _ operation: @escaping @Sendable () async -> Void
     ) {
         pendingOperations += 1
+
+        markBusy()
 
         if readPhase == .idle {
             cancelTimeout()
@@ -526,20 +594,38 @@ final class ServerConnectionHandler: @unchecked Sendable {
         )
     }
 
-    /// Routes a complete request and sends its response in order. `reservation` budget
-    /// bytes are released once the response has been handed to the connection.
+    /// Budget bytes a dispatched request holds, and the client they count against.
+    private struct Reservation: Sendable {
+        let bytes: Int
+        let client: String
+    }
+
+    /// Routes a complete request and sends its response in order. The reservation is
+    /// released once the response has been handed to the connection, or, when the
+    /// route outlived its deadline, once the route itself returns: an abandoned route
+    /// still holds its request.
     private func dispatch(
         _ request: HTTPRequest,
-        reservation: Int
+        reservation: Reservation
     ) {
         let callback = events
         let budget = bufferBudget
+        let admission = admission
 
-        enqueueRequest { [request, callback, budget, weak self] in
-            defer {
+        enqueueRequest { [request, callback, budget, admission, weak self] in
+            let release: @Sendable () -> Void = {
                 budget.release(
-                    reservation
+                    reservation.bytes,
+                    client: reservation.client
                 )
+            }
+
+            var abandoned = false
+
+            defer {
+                if !abandoned {
+                    release()
+                }
             }
 
             guard let self else {
@@ -553,8 +639,19 @@ final class ServerConnectionHandler: @unchecked Sendable {
                 await ServerRouteExecution.observe(
                     router: self.router,
                     request: request,
-                    timeout: self.config.timeouts.execution
+                    timeout: self.config.timeouts.execution,
+                    onAbandoned: {
+                        admission.routeAbandoned()
+                    },
+                    onAbandonedFinish: {
+                        admission.abandonedRouteFinished()
+                        release()
+                    }
                 )
+
+            if case .timedOut(abandoned: true) = execution {
+                abandoned = true
+            }
 
             let result: RouteResult
             let closeAfterSend: Bool
@@ -650,7 +747,7 @@ final class ServerConnectionHandler: @unchecked Sendable {
 
         var headers: [String: String] = [:]
 
-        if reason == .bufferBudget {
+        if reason == .bufferBudget || reason == .overloaded {
             headers["Retry-After"] = "1"
         }
 
@@ -745,6 +842,13 @@ final class ServerConnectionHandler: @unchecked Sendable {
             )
         }
 
+        if error is ServerOverloaded {
+            return (
+                .serviceUnavailable,
+                .overloaded
+            )
+        }
+
         if let validationError = error as? HTTPValidationError {
             switch validationError {
             case .unsupportedExpectation:
@@ -836,7 +940,10 @@ final class ServerConnectionHandler: @unchecked Sendable {
             detail = "Invalid value for header \(name)"
 
         case is ServerBufferBudgetExceeded:
-            detail = "Request content does not fit the shared buffer budget"
+            detail = "Request content does not fit the shared buffer budget or this client's share"
+
+        case let overloaded as ServerOverloaded:
+            detail = overloaded.detail
 
         default:
             detail = error.localizedDescription
@@ -857,6 +964,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
         }
 
         readPhase = .headers
+
+        markBusy()
 
         armTimeout(
             .headers,
@@ -922,6 +1031,10 @@ final class ServerConnectionHandler: @unchecked Sendable {
               pendingOperations == 0
         else {
             return
+        }
+
+        idleState.withLock {
+            $0 = $0 ?? .now
         }
 
         armTimeout(
@@ -1242,6 +1355,8 @@ final class ServerConnectionHandler: @unchecked Sendable {
 
         didTerminate = true
         closing = true
+
+        markBusy()
 
         cancelTimeout()
 

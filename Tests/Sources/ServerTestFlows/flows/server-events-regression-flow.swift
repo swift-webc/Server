@@ -342,6 +342,11 @@ extension ServerSecurityFlows {
 
             _ = await first.start()
 
+            // Busy (mid-head), so it is not evicted as idle to make room.
+            _ = await first.send(
+                "GET / HTTP/1.1\r\n"
+            )
+
             await securityTestDelay(
                 0.1
             )
@@ -405,12 +410,15 @@ extension ServerSecurityFlows {
 
             _ = await holder.start()
             _ = await holder.send(
-                "POST /len HTTP/1.1\r\nHost: x\r\nContent-Length: 300\r\n\r\nab"
+                // 290 of 300 bytes: the budget holds what arrived, not what was
+                // declared (security scan 2026-12-12, F2).
+                "POST /len HTTP/1.1\r\nHost: x\r\nContent-Length: 300\r\n\r\n"
+                    + String(repeating: "a", count: 290)
             )
 
             await recorder.wait {
                 recorder.samples.contains {
-                    $0.buffer.peak >= 300
+                    $0.buffer.peak >= 290
                 }
             }
 
@@ -424,7 +432,7 @@ extension ServerSecurityFlows {
 
             let samples = recorder.samples
             let held = samples.first {
-                $0.buffer.peak >= 300
+                $0.buffer.peak >= 290
             }
 
             try Expect.equal(

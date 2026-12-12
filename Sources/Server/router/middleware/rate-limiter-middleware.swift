@@ -31,24 +31,45 @@ public actor GlobalRateLimiter: Sendable {
 ///
 /// Only the requested key is pruned per request; all keys are swept at most once per
 /// window, so the cost per request does not grow with the number of principals.
+///
+/// At most `maximumPrincipals` are tracked: a new principal past that evicts the one
+/// tracked longest, so rotating principals (IPv6 addresses, header values) cannot grow
+/// memory without bound. Keys longer than 128 bytes are stored shortened.
 public actor PerUserRateLimiter: Sendable {
     private var userRequests: [String: [Date]] = [:]
     private var lastSweep = Date.distantPast
 
+    /// Tracked keys in the order they were first seen; `order[head...]` are live
+    /// candidates (a key may have left already through a sweep).
+    private var order: [String] = []
+    private var head = 0
+
     private let maxRequests: Int
     private let windowSeconds: Int
+    private let maximumPrincipals: Int
+
+    public static let defaultMaximumPrincipals = 100_000
 
     public init(
         maxRequests: Int,
-        windowSeconds: Int
+        windowSeconds: Int,
+        maximumPrincipals: Int = PerUserRateLimiter.defaultMaximumPrincipals
     ) {
         self.maxRequests = maxRequests
         self.windowSeconds = windowSeconds
+        self.maximumPrincipals = max(
+            1,
+            maximumPrincipals
+        )
     }
 
     public func recordRequest(
-        for key: String
+        for principal: String
     ) -> Bool {
+        let key = Self.storageKey(
+            principal
+        )
+
         let now = Date()
 
         let cutoff = now.addingTimeInterval(
@@ -61,6 +82,13 @@ public actor PerUserRateLimiter: Sendable {
             now: now,
             cutoff: cutoff
         )
+
+        if userRequests[key] == nil {
+            makeRoom()
+            order.append(
+                key
+            )
+        }
 
         var requests =
             userRequests[key] ?? []
@@ -87,6 +115,41 @@ public actor PerUserRateLimiter: Sendable {
         userRequests.count
     }
 
+    /// Evicts the longest-tracked principals until one more fits.
+    private func makeRoom() {
+        while userRequests.count >= maximumPrincipals,
+              head < order.count {
+            let oldest = order[head]
+            head += 1
+
+            userRequests.removeValue(
+                forKey: oldest
+            )
+        }
+
+        // Drop the consumed prefix once it is most of the array.
+        if head > 1_024,
+           head * 2 > order.count {
+            order.removeFirst(
+                head
+            )
+            head = 0
+        }
+    }
+
+    private static func storageKey(
+        _ principal: String
+    ) -> String {
+        guard principal.utf8.count > 128 else {
+            return principal
+        }
+
+        var hasher = Hasher()
+        hasher.combine(principal)
+
+        return "\(principal.prefix(64))#\(hasher.finalize())"
+    }
+
     private func sweepIfDue(
         now: Date,
         cutoff: Date
@@ -104,6 +167,11 @@ public actor PerUserRateLimiter: Sendable {
 
             return live.isEmpty ? nil : live
         }
+
+        order = order[head...].filter {
+            userRequests[$0] != nil
+        }
+        head = 0
     }
 }
 
@@ -144,11 +212,16 @@ public struct PerUserRateLimitMiddleware: Middleware {
     public init(
         maxRequests: Int,
         windowSeconds: Int,
-        principal: @escaping Principal = { $0.clientIP }
+        maximumPrincipals: Int = PerUserRateLimiter.defaultMaximumPrincipals,
+        principal: @escaping Principal = { request in
+            // An IPv6 client is its /64, so one host cannot rotate past the limit.
+            request.clientIP.map(ServerClientKey.of)
+        }
     ) {
         self.limiter = PerUserRateLimiter(
             maxRequests: maxRequests,
-            windowSeconds: windowSeconds
+            windowSeconds: windowSeconds,
+            maximumPrincipals: maximumPrincipals
         )
 
         self.principal = principal

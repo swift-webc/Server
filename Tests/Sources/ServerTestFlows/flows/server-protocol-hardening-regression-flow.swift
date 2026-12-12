@@ -323,10 +323,12 @@ extension ServerSecurityFlows {
                 let reservedAfter =
                     await server.engine.reservedBufferBytes
 
+                // Only the 40 bytes that arrived are held, not the 80 declared
+                // (security scan 2026-12-12, F2).
                 try Expect.equal(
                     reservedWhileHeld,
-                    80,
-                    "hardening.wire.budget.reserved"
+                    40,
+                    "hardening.wire.budget.reserved-as-received"
                 )
 
                 try Expect.true(

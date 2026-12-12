@@ -20,6 +20,10 @@ public struct ServerConfig: Sendable {
     public let json: ServerJSONPolicy
     public let monitoring: ServerMonitoring
 
+    /// Load shedding: levels from utilization, per-client limits that shrink under
+    /// load, and refusal at `critical` (`ServerAdmission`).
+    public let admission: ServerAdmission
+
     /// Root of the runtime directories (`RUNTIME_DIRECTORY`, else `~/serverdata`).
     public let runtimeRoot: URL
 
@@ -35,6 +39,7 @@ public struct ServerConfig: Sendable {
         security: ServerSecurity = .default,
         json: ServerJSONPolicy = .default,
         monitoring: ServerMonitoring = .default,
+        admission: ServerAdmission = .default,
         runtimeRoot: URL = ServerRuntime.defaultRoot
     ) {
         self.name = name
@@ -48,6 +53,7 @@ public struct ServerConfig: Sendable {
         self.security = security
         self.json = json
         self.monitoring = monitoring
+        self.admission = admission
         self.runtimeRoot = runtimeRoot
     }
 
@@ -62,8 +68,10 @@ public struct ServerConfig: Sendable {
     /// Concurrent connections accepted before new ones are refused.
     public static let defaultMaxConnections: Int? = 1_024
 
-    /// Reads `APP_NAME`, `PORT`, `HOST`, `LOG_LEVEL`, `MAX_CONNECTIONS` and
-    /// `TRUSTED_PROXIES` (comma-separated addresses or CIDR ranges; default loopback).
+    /// Reads `APP_NAME`, `PORT`, `HOST`, `LOG_LEVEL`, `MAX_CONNECTIONS`,
+    /// `TRUSTED_PROXIES` (comma-separated addresses or CIDR ranges; default loopback)
+    /// and `MEMORY_LIMIT_MB` (the footprint admission control keeps under, when
+    /// `admission` names none; set it below the process manager's restart limit).
     public static func externallyManagedProcess(
         name: String? = nil,
         logLevel: LogLevel? = nil,
@@ -73,7 +81,8 @@ public struct ServerConfig: Sendable {
         timeouts: ServerTimeouts = .default,
         security: ServerSecurity = .default,
         json: ServerJSONPolicy = .default,
-        monitoring: ServerMonitoring = .default
+        monitoring: ServerMonitoring = .default,
+        admission: ServerAdmission = .default
     ) -> Self {
         Self(
             name: name ?? env("APP_NAME"),
@@ -91,7 +100,31 @@ public struct ServerConfig: Sendable {
             timeouts: timeouts,
             security: security,
             json: json,
-            monitoring: monitoring
+            monitoring: monitoring,
+            admission: envAdmission(
+                admission
+            )
+        )
+    }
+
+    private static func envAdmission(
+        _ admission: ServerAdmission
+    ) -> ServerAdmission {
+        guard admission.memoryLimitBytes == nil,
+              let raw = env("MEMORY_LIMIT_MB"),
+              let megabytes = Int(raw.trimmingCharacters(in: .whitespaces)),
+              megabytes > 0
+        else {
+            return admission
+        }
+
+        return ServerAdmission(
+            interval: admission.interval,
+            pressure: admission.pressure,
+            critical: admission.critical,
+            memoryLimitBytes: megabytes * 1_048_576,
+            hold: admission.hold,
+            pressureShare: admission.pressureShare
         )
     }
 

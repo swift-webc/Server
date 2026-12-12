@@ -12,7 +12,15 @@ import os
 ///
 /// Refusals and connection events are throttled per (kind, client) and 10 s window: the
 /// first is written in full, the rest are counted and written as one summary line, so
-/// a flood cannot fill the disk or hide other lines.
+/// a flood cannot fill the disk or hide other lines. At most `throttleKeys` (kind,
+/// client) pairs are tracked per window; events past that are counted in one line.
+///
+/// The callback runs inline on connection handlers, so it only puts lines on one
+/// bounded queue (`queueCapacity`); a single task resolves client pseudonyms (cached
+/// for a minute) and writes. When the queue is full, because a pseudonym or the disk
+/// is slower than the requests coming in, new lines are dropped and the number
+/// dropped is written once there is room. Memory stays bounded whatever the request
+/// rate; nothing waits on the log.
 public enum ServerEventLog {
     /// How client addresses appear in log lines.
     public enum ClientIdentity: Sendable {
@@ -52,9 +60,14 @@ public enum ServerEventLog {
         capacityLogInterval: TimeInterval = 60,
         minimumLevel: LogLevel = .info,
         clients: ClientIdentity = .omitted,
-        throttleWindow: TimeInterval = 10
+        throttleWindow: TimeInterval = 10,
+        throttleKeys: Int = 10_000,
+        queueCapacity: Int = 4_096
     ) throws -> ServerEventCallback {
-        let clients = clients
+        let pipeline = ServerLogPipeline(
+            capacity: queueCapacity,
+            clients: clients
+        )
 
         var requestLoggers: [HTTPStatusFamily: StandardLogger] = [:]
 
@@ -74,7 +87,9 @@ public enum ServerEventLog {
                 minimumLevel: minimumLevel,
                 rotation: .standard
             ),
-            window: throttleWindow
+            pipeline: pipeline,
+            window: throttleWindow,
+            maximumKeys: throttleKeys
         )
 
         let connections = ServerLogThrottle(
@@ -83,7 +98,9 @@ public enum ServerEventLog {
                 minimumLevel: minimumLevel,
                 rotation: .standard
             ),
-            window: throttleWindow
+            pipeline: pipeline,
+            window: throttleWindow,
+            maximumKeys: throttleKeys
         )
 
         let outbound = ServerLogThrottle(
@@ -92,7 +109,9 @@ public enum ServerEventLog {
                 minimumLevel: minimumLevel,
                 rotation: .standard
             ),
-            window: throttleWindow
+            pipeline: pipeline,
+            window: throttleWindow,
+            maximumKeys: throttleKeys
         )
 
         let capacity = ServerCapacityLog(
@@ -101,6 +120,7 @@ public enum ServerEventLog {
                 minimumLevel: minimumLevel,
                 rotation: .standard
             ),
+            pipeline: pipeline,
             interval: capacityLogInterval
         )
 
@@ -128,12 +148,19 @@ public enum ServerEventLog {
                         + call.duration.components.attoseconds / 1_000_000_000_000_000
                 )
 
+                let line = "[\(call.serviceName)] \(call.method) \(call.url) failed after \(milliseconds) ms: \(outcome)"
+                let serviceName = call.serviceName
+                let host = call.host
+
                 outbound.record(
-                    key: call.host,
+                    key: host,
                     level: .warn,
-                    line: "[\(call.serviceName)] \(call.method) \(call.url) failed after \(milliseconds) ms: \(outcome)",
-                    summary: { count, window in
-                        "[\(call.serviceName)] \(count) more failed calls to \(call.host) in \(Int(window)) s"
+                    client: nil,
+                    line: { _ in
+                        line
+                    },
+                    summary: { count, window, _ in
+                        "[\(serviceName)] \(count) more failed calls to \(host) in \(Int(window)) s"
                     },
                     now: call.timestamp
                 )
@@ -160,20 +187,20 @@ public enum ServerEventLog {
                     level = .info
                 }
 
-                Task {
-                    let line: String
+                // Only the fields the line needs travel with it, not the event.
+                let serviceName = request.serviceName
 
-                    if let client = request.clientDescription {
-                        line = "[\(request.serviceName)] [\(await clients.display(client))] \(base)"
-                    } else {
-                        line = "[\(request.serviceName)] \(base)"
-                    }
-
-                    await logger.log(
-                        line,
-                        level: level
+                pipeline.enqueue(
+                    ServerLogPipeline.Entry(
+                        logger: logger,
+                        level: level,
+                        client: request.clientDescription,
+                        line: { client in
+                            client.map { "[\(serviceName)] [\($0)] \(base)" }
+                                ?? "[\(serviceName)] \(base)"
+                        }
                     )
-                }
+                )
 
             case .refusal(let refusal):
                 let request = [
@@ -187,27 +214,25 @@ public enum ServerEventLog {
                     separator: " "
                 )
 
-                let now = Date()
+                let serviceName = refusal.serviceName
+                let reason = refusal.reason.rawValue
+                let text = "refused \(refusal.status.code) \(reason)"
+                    + (request.isEmpty ? "" : " \(request)")
+                    + ": \(refusal.detail)"
 
-                Task {
-                    let client = await clients.display(
-                        refusal.client
-                    )
-
-                    refusals.record(
-                        key: "\(refusal.reason.rawValue)|\(refusal.client)",
-                        level: refusal.reason == .bufferBudget ? .error : .warn,
-                        line: "[\(refusal.serviceName)] [\(client)] "
-                            + "refused \(refusal.status.code) \(refusal.reason.rawValue)"
-                            + (request.isEmpty ? "" : " \(request)")
-                            + ": \(refusal.detail)",
-                        summary: { count, window in
-                            "[\(refusal.serviceName)] [\(client)] "
-                                + "\(count) more \(refusal.reason.rawValue) refusals in \(Int(window)) s"
-                        },
-                        now: now
-                    )
-                }
+                refusals.record(
+                    key: "\(reason)|\(refusal.client)",
+                    level: refusal.reason == .bufferBudget ? .error : .warn,
+                    client: refusal.client,
+                    line: { client in
+                        "[\(serviceName)] [\(client ?? "client")] \(text)"
+                    },
+                    summary: { count, window, client in
+                        "[\(serviceName)] [\(client ?? "client")] "
+                            + "\(count) more \(reason) refusals in \(Int(window)) s"
+                    },
+                    now: Date()
+                )
 
             case .connection(let connection):
                 let (name, level, detail): (String, LogLevel, String) = {
@@ -242,41 +267,176 @@ public enum ServerEventLog {
                     }
                 }()
 
-                let now = Date()
+                let serviceName = connection.serviceName
 
-                Task {
-                    let client = await clients.display(
-                        connection.client
-                    )
-
-                    connections.record(
-                        key: "\(name)|\(connection.client)",
-                        level: level,
-                        line: "[\(connection.serviceName)] [\(client)] \(detail)",
-                        summary: { count, window in
-                            "[\(connection.serviceName)] [\(client)] "
-                                + "\(count) more \(name) in \(Int(window)) s"
-                        },
-                        now: now
-                    )
-                }
+                connections.record(
+                    key: "\(name)|\(connection.client)",
+                    level: level,
+                    client: connection.client,
+                    line: { client in
+                        "[\(serviceName)] [\(client ?? "client")] \(detail)"
+                    },
+                    summary: { count, window, client in
+                        "[\(serviceName)] [\(client ?? "client")] "
+                            + "\(count) more \(name) in \(Int(window)) s"
+                    },
+                    now: Date()
+                )
             }
         }
     }
 }
 
+/// Log lines on their way to the files: one bounded queue, drained in order by one
+/// task that resolves the client (through `ClientIdentity`, cached) and writes.
+///
+/// `enqueue` never waits and never grows the queue past `capacity`: a line that does
+/// not fit is dropped and counted per log, and the count is written to that log after
+/// the next line the task writes.
+final class ServerLogPipeline: Sendable {
+    struct Entry: Sendable {
+        let logger: StandardLogger
+        let level: LogLevel
+
+        /// The client address to show, resolved by the task; nil for lines without one.
+        let client: String?
+
+        /// The line, given the client as displayed (nil when `client` is nil).
+        let line: @Sendable (String?) -> String
+    }
+
+    /// Lines dropped since the last report, per log.
+    final class Drops: Sendable {
+        private let counts = OSAllocatedUnfairLock(
+            initialState: [ObjectIdentifier: (logger: StandardLogger, count: Int)]()
+        )
+
+        func add(
+            _ logger: StandardLogger
+        ) {
+            counts.withLock {
+                $0[ObjectIdentifier(logger), default: (logger, 0)].count += 1
+            }
+        }
+
+        func take() -> [(logger: StandardLogger, count: Int)] {
+            counts.withLock {
+                guard !$0.isEmpty else {
+                    return []
+                }
+
+                let taken = Array($0.values)
+                $0.removeAll()
+                return taken
+            }
+        }
+
+        var total: Int {
+            counts.withLock {
+                $0.values.reduce(0) { $0 + $1.count }
+            }
+        }
+    }
+
+    private let continuation: AsyncStream<Entry>.Continuation
+    let drops = Drops()
+
+    init(
+        capacity: Int,
+        clients: ServerEventLog.ClientIdentity,
+        pseudonymLifetime: Duration = .seconds(60),
+        pseudonymCacheLimit: Int = 4_096
+    ) {
+        let (stream, continuation) = AsyncStream<Entry>.makeStream(
+            bufferingPolicy: .bufferingOldest(
+                max(1, capacity)
+            )
+        )
+
+        self.continuation = continuation
+
+        let drops = drops
+
+        // Holds the stream, not the pipeline: when the pipeline goes, `deinit`
+        // finishes the stream and the task ends after writing what is queued.
+        Task.detached(priority: .utility) {
+            var cache: [String: (display: String, at: ContinuousClock.Instant)] = [:]
+            let clock = ContinuousClock()
+
+            for await entry in stream {
+                var display: String?
+
+                if let client = entry.client {
+                    let now = clock.now
+
+                    if let cached = cache[client],
+                       cached.at.duration(to: now) < pseudonymLifetime {
+                        display = cached.display
+                    } else {
+                        let resolved = await clients.display(
+                            client
+                        )
+
+                        if cache.count >= pseudonymCacheLimit {
+                            cache.removeAll(
+                                keepingCapacity: true
+                            )
+                        }
+
+                        cache[client] = (resolved, now)
+                        display = resolved
+                    }
+                }
+
+                await entry.logger.log(
+                    entry.line(display),
+                    level: entry.level
+                )
+
+                for dropped in drops.take() {
+                    await dropped.logger.log(
+                        "\(dropped.count) log lines dropped: the log queue was full",
+                        level: .warn
+                    )
+                }
+            }
+        }
+    }
+
+    deinit {
+        continuation.finish()
+    }
+
+    func enqueue(
+        _ entry: Entry
+    ) {
+        if case .dropped = continuation.yield(entry) {
+            drops.add(
+                entry.logger
+            )
+        }
+    }
+}
+
 /// Writes the first line per key and window, counts the rest, and writes the count
-/// when the window closes.
+/// when the window closes. Tracks at most `maximumKeys` keys per window; events for
+/// further keys are counted together and reported in one line.
 final class ServerLogThrottle: Sendable {
     private struct Window: Sendable {
         let startedAt: Date
         let level: LogLevel
+        let client: String?
         var suppressed: Int
-        let summary: @Sendable (Int, TimeInterval) -> String
+        let summary: @Sendable (Int, TimeInterval, String?) -> String
     }
 
+    /// Not a valid key from any caller (keys never contain NUL).
+    private static let overflowKey = "\u{0}overflow"
+
     private let logger: StandardLogger
+    private let pipeline: ServerLogPipeline
     private let window: TimeInterval
+    private let maximumKeys: Int
     private let windows = OSAllocatedUnfairLock(
         initialState: [String: Window]()
     )
@@ -286,12 +446,19 @@ final class ServerLogThrottle: Sendable {
 
     init(
         logger: StandardLogger,
-        window: TimeInterval
+        pipeline: ServerLogPipeline,
+        window: TimeInterval,
+        maximumKeys: Int = 10_000
     ) {
         self.logger = logger
+        self.pipeline = pipeline
         self.window = max(
             1,
             window
+        )
+        self.maximumKeys = max(
+            1,
+            maximumKeys
         )
     }
 
@@ -304,10 +471,14 @@ final class ServerLogThrottle: Sendable {
     func record(
         key: String,
         level: LogLevel,
-        line: String,
-        summary: @escaping @Sendable (Int, TimeInterval) -> String,
+        client: String?,
+        line: @escaping @Sendable (String?) -> String,
+        summary: @escaping @Sendable (Int, TimeInterval, String?) -> String,
         now: Date = Date()
     ) {
+        let window = window
+        let maximumKeys = maximumKeys
+
         let (shouldWrite, closed) = windows.withLock { windows -> (Bool, Window?) in
             if let open = windows[key],
                now.timeIntervalSince(open.startedAt) < window {
@@ -315,11 +486,38 @@ final class ServerLogThrottle: Sendable {
                 return (false, nil)
             }
 
+            // A new key while the table is full: count it with the others.
+            if windows[key] == nil,
+               windows.count >= maximumKeys {
+                let overflow = Self.overflowKey
+
+                if let open = windows[overflow],
+                   now.timeIntervalSince(open.startedAt) < window {
+                    windows[overflow]?.suppressed += 1
+                    return (false, nil)
+                }
+
+                let closed = windows[overflow]
+
+                windows[overflow] = Window(
+                    startedAt: now,
+                    level: .warn,
+                    client: nil,
+                    suppressed: 1,
+                    summary: { count, window, _ in
+                        "\(count) more events from other clients in \(Int(window)) s (throttle table full)"
+                    }
+                )
+
+                return (false, closed)
+            }
+
             let closed = windows[key]
 
             windows[key] = Window(
                 startedAt: now,
                 level: level,
+                client: client,
                 suppressed: 0,
                 summary: summary
             )
@@ -330,19 +528,22 @@ final class ServerLogThrottle: Sendable {
         if let closed,
            closed.suppressed > 0 {
             write(
-                closed.summary(closed.suppressed, window),
-                level: closed.level
+                summaryOf: closed
             )
         }
 
         if shouldWrite {
-            write(
-                line,
-                level: level
+            pipeline.enqueue(
+                ServerLogPipeline.Entry(
+                    logger: logger,
+                    level: level,
+                    client: client,
+                    line: line
+                )
             )
-
-            startFlusherIfNeeded()
         }
+
+        startFlusherIfNeeded()
     }
 
     /// Writes summaries for windows that closed without a later event.
@@ -367,9 +568,15 @@ final class ServerLogThrottle: Sendable {
 
         for window in closed where window.suppressed > 0 {
             write(
-                window.summary(window.suppressed, self.window),
-                level: window.level
+                summaryOf: window
             )
+        }
+    }
+
+    /// The number of keys tracked in the current windows.
+    var trackedKeys: Int {
+        windows.withLock {
+            $0.count
         }
     }
 
@@ -398,17 +605,22 @@ final class ServerLogThrottle: Sendable {
     }
 
     private func write(
-        _ line: String,
-        level: LogLevel
+        summaryOf closed: Window
     ) {
-        let logger = logger
+        let summary = closed.summary
+        let count = closed.suppressed
+        let window = window
 
-        Task {
-            await logger.log(
-                line,
-                level: level
+        pipeline.enqueue(
+            ServerLogPipeline.Entry(
+                logger: logger,
+                level: closed.level,
+                client: closed.client,
+                line: { client in
+                    summary(count, window, client)
+                }
             )
-        }
+        )
     }
 }
 
@@ -433,6 +645,7 @@ final class ServerCapacityLog: Sendable {
     }
 
     private let logger: StandardLogger
+    private let pipeline: ServerLogPipeline
     private let interval: TimeInterval
     private let window = OSAllocatedUnfairLock<Window?>(
         initialState: nil
@@ -440,9 +653,11 @@ final class ServerCapacityLog: Sendable {
 
     init(
         logger: StandardLogger,
+        pipeline: ServerLogPipeline,
         interval: TimeInterval
     ) {
         self.logger = logger
+        self.pipeline = pipeline
         self.interval = max(
             1,
             interval
@@ -575,14 +790,16 @@ final class ServerCapacityLog: Sendable {
         _ line: String,
         level: LogLevel
     ) {
-        let logger = logger
-
-        Task {
-            await logger.log(
-                line,
-                level: level
+        pipeline.enqueue(
+            ServerLogPipeline.Entry(
+                logger: logger,
+                level: level,
+                client: nil,
+                line: { _ in
+                    line
+                }
             )
-        }
+        )
     }
 }
 
